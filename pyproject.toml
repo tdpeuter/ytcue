@@ -33,6 +33,7 @@ ytaudio-query = "ytcue.cli.query:main"
 ytcue = "ytcue.cli.ytcue.main:main"
 ytcue-batch = "ytcue.cli.ytcue.batch:main"
 ytcue-auto = "ytcue.cli.ytcue.auto:main"
+ytcue-live = "ytcue.cli.live:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -126,7 +126,13 @@ ytaudio-query mix.flac | xargs -I {} ytdesc "{}" | ytcue -a mix.flac > mix.cue
 | `-s, --separator` | Artist separator (default: `; ` for MusicBee) |
 | `--extract-feat` | Extract `(feat. XYZ)` into the performer field |
 | `--include-labels` | Include record labels as `REM LABEL` comments |
+| `--json` | Output resolved tracklist JSON instead of a CUE sheet (supported by `ytcue` and `ytcue-parse`) |
+| `--no-comments` | Skip comment fallback (`ytcue` only) |
 | `-y, --yes` | Overwrite output without prompting |
+
+## Live reporting with mpv
+
+See [docs/live.md](live.md) for `ytcue-live`, the `mpv` Lua auto-hook, and MPRIS/SMTC/JSONL setup.
 
 ---
 
