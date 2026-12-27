@@ -1,10 +1,10 @@
 """Master orchestrator: fetches description or comments and generates a CUE sheet."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
-from ytcue.cli.parser import process_input
 from ytcue.core.comments import find_tracklist_comment
 from ytcue.core.cue import generate_cue_sheet
 from ytcue.core.metadata import (
@@ -12,7 +12,13 @@ from ytcue.core.metadata import (
     get_audio_title,
     write_grouping_tag,
 )
+from ytcue.core.models import Mix
 from ytcue.core.parser import parse_lines
+from ytcue.core.tracklist import (
+    build_mix_from_lines,
+    mix_to_dict,
+    resolve_local_tracklist,
+)
 from ytcue.core.youtube import fetch_video_info
 
 
@@ -66,6 +72,18 @@ def main() -> None:
         help="Include record label info as REM LABEL comments.",
     )
     parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output the resolved tracklist as JSON instead of a CUE sheet.",
+    )
+    parser.add_argument(
+        "--no-comments",
+        action="store_true",
+        help=(
+            "Disable falling back to YouTube comments when chapters/description have no tracklist."
+        ),
+    )
+    parser.add_argument(
         "-y", "--yes", action="store_true", help="Overwrite output file without asking."
     )
     parser.add_argument(
@@ -104,35 +122,86 @@ def main() -> None:
             # Get audio title as fallback for mix title
             video_title = get_audio_title(source_path)
 
-        # Step 2: Fetch description
+        # Step 2: Fetch video info (chapters + description)
         print("Fetching video info...", file=sys.stderr)
         info = fetch_video_info(search_query)
-        lines = []
+        mix: Mix | None = None
+        duration_seconds: float | None = None
+        video_url: str | None = None
+        thumbnail: str | None = None
 
         if info:
             print(f"Video: {info['title']}", file=sys.stderr)
             if not video_title:
                 video_title = info.get("title")
+            raw_duration = info.get("duration")
+            duration_seconds = (
+                float(raw_duration) if isinstance(raw_duration, (int, float)) else None
+            )
+            video_url = info.get("url")
+            thumbnail = info.get("thumbnail")
+            chapters = info.get("chapters") or []
             desc = info.get("description", "")
-            if desc:
+
+            mix = resolve_local_tracklist(
+                chapters,
+                desc,
+                title=video_title,
+                duration_seconds=duration_seconds,
+                url=video_url,
+                thumbnail=thumbnail,
+                format_guess=args.format,
+                extract_feat=args.extract_feat,
+                include_labels=args.include_labels,
+            )
+            if mix is not None:
+                print(
+                    f"Found {len(mix.tracks)} tracks in {mix.source}.",
+                    file=sys.stderr,
+                )
+            elif desc and not args.json:
+                # Preserve backward compatibility for single-timestamp CUE sheets
                 desc_lines = desc.splitlines()
                 parsed = parse_lines(desc_lines)
                 if parsed:
-                    lines = desc_lines
-                    print(f"Found {len(parsed)} timestamps in description.", file=sys.stderr)
+                    mix = build_mix_from_lines(
+                        desc_lines,
+                        format_guess=args.format,
+                        extract_feat=args.extract_feat,
+                        title=video_title,
+                        duration_seconds=duration_seconds,
+                        url=video_url,
+                        thumbnail=thumbnail,
+                        source="description",
+                    )
+                    print(
+                        f"Found {len(parsed)} timestamp(s) in description.",
+                        file=sys.stderr,
+                    )
 
         # Step 3: Fallback to comments
-        if not lines:
-            print("No timestamps in description. Trying comments...", file=sys.stderr)
+        if mix is None and not args.no_comments:
+            print("No tracklist in chapters or description. Trying comments...", file=sys.stderr)
             url = info["url"] if info else source
             try:
-                comment_info = fetch_video_info(url, get_comments=True)
+                comment_info = fetch_video_info(
+                    url, get_comments=True, max_comments=args.max_comments
+                )
                 if comment_info:
                     comments = comment_info.get("comments") or []
                     if comments:
                         tracklist = find_tracklist_comment(comments, args.max_comments)
                         if tracklist:
-                            lines = tracklist.splitlines()
+                            mix = build_mix_from_lines(
+                                tracklist.splitlines(),
+                                format_guess=args.format,
+                                extract_feat=args.extract_feat,
+                                title=video_title,
+                                duration_seconds=duration_seconds,
+                                url=video_url or url,
+                                thumbnail=thumbnail,
+                                source="comments",
+                            )
                             print("Found tracklist in comments!", file=sys.stderr)
                         else:
                             print("No tracklist found in comments.", file=sys.stderr)
@@ -143,17 +212,15 @@ def main() -> None:
             except Exception as e:
                 print(f"Error during comment fetching: {e}", file=sys.stderr)
 
-        if not lines:
+        if mix is None:
             print(
                 f"Error: Could not find a tracklist for {source}.",
                 file=sys.stderr,
             )
             continue
 
-        # Step 4: Process and generate CUE
+        # Step 4: Output JSON or generate CUE
         try:
-            mix = process_input(lines, args.format, args.extract_feat)
-
             if audio_name:
                 mix.audio_file = Path(audio_name)
 
@@ -161,9 +228,16 @@ def main() -> None:
             if video_title:
                 mix.title = video_title
 
-            cue_content = generate_cue_sheet(
-                mix, args.separator, include_labels=args.include_labels
-            )
+            if args.json:
+                output_content = json.dumps(mix_to_dict(mix), indent=2, ensure_ascii=False) + "\n"
+                output_encoding = "utf-8"
+                output_label = "JSON tracklist"
+            else:
+                output_content = generate_cue_sheet(
+                    mix, args.separator, include_labels=args.include_labels
+                )
+                output_encoding = "utf-8-sig"
+                output_label = "CUE sheet"
 
             # Step 5: Output
             if output_path:
@@ -173,15 +247,15 @@ def main() -> None:
                         print(f"Skipping {source}.", file=sys.stderr)
                         continue
 
-                output_path.write_text(cue_content, encoding="utf-8-sig")
-                print(f"Successfully wrote CUE sheet to {output_path}", file=sys.stderr)
+                output_path.write_text(output_content, encoding=output_encoding)
+                print(f"Successfully wrote {output_label} to {output_path}", file=sys.stderr)
 
                 # Write grouping tag to the audio file metadata
-                if source_path.exists() and source_path.is_file():
+                if not args.json and source_path.exists() and source_path.is_file():
                     if write_grouping_tag(source_path, mix.title or "YouTube Mix"):
                         print(f"Wrote grouping tag to {source_path.name}", file=sys.stderr)
             else:
-                sys.stdout.write(cue_content)
+                sys.stdout.write(output_content)
         except Exception as e:
             print(f"Error processing {source}: {e}", file=sys.stderr)
 

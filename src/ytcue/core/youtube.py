@@ -123,6 +123,10 @@ def fetch_video_info(
                 "url": info.get("webpage_url", query_or_url),
                 "description": info.get("description", "") or "",
                 "comments": comments,
+                "chapters": info.get("chapters") or [],
+                "duration": info.get("duration"),
+                "uploader": info.get("uploader") or "",
+                "thumbnail": info.get("thumbnail"),
             }
     except _CommentFetchTimeoutError:
         print(

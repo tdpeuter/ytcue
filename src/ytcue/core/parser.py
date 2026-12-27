@@ -87,3 +87,25 @@ def parse_lines_with_labels(lines: list[str]) -> list[tuple[str, str, str | None
             parsed.append((timestamp, raw_text, label))
 
     return parsed
+
+
+def timestamp_to_seconds(timestamp: str) -> float:
+    """Converts a timestamp string (MM:SS or HH:MM:SS, with optional decimals) to seconds."""
+    parts = timestamp.strip().split(":")
+    if len(parts) == 3:
+        hours, minutes, seconds = int(parts[0]), int(parts[1]), float(parts[2])
+        return hours * 3600 + minutes * 60 + seconds
+    if len(parts) == 2:
+        minutes, seconds = int(parts[0]), float(parts[1])
+        return minutes * 60 + seconds
+    raise ValueError(f"Invalid timestamp format: {timestamp!r}")
+
+
+def seconds_to_timestamp(seconds: float) -> str:
+    """Formats seconds as MM:SS (< 1 hour) or HH:MM:SS (>= 1 hour), clamping negatives to 0."""
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"

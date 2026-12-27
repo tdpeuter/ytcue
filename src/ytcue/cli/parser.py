@@ -1,42 +1,15 @@
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from ytcue.core.cue import generate_cue_sheet
-from ytcue.core.heuristics import split_track_string
-from ytcue.core.models import Mix, Track
-from ytcue.core.parser import parse_lines_with_labels
+from ytcue.core.models import Mix
+from ytcue.core.tracklist import build_mix_from_lines, mix_to_dict
 
 
 def process_input(lines: list[str], format_guess: str, extract_feat: bool) -> Mix:
-    parsed = parse_lines_with_labels(lines)
-    tracks = []
-
-    # Tracklist-level heuristic: evaluate whether to enforce a "by" split
-    by_count = 0
-    dash_count = 0
-    for _, raw_text, _ in parsed:
-        if " by " in raw_text.lower():
-            by_count += 1
-        if " - " in raw_text:
-            dash_count += 1
-
-    primary_separator: str | None = None
-    if parsed and by_count > len(parsed) * 0.6 and dash_count < len(parsed) * 0.4:
-        primary_separator = "by"
-
-    for timestamp, raw_text, label in parsed:
-        artist, title = split_track_string(raw_text, format_guess, extract_feat, primary_separator)
-        tracks.append(Track(start_time_str=timestamp, artist=artist, title=title, label=label))
-
-    # Dot-stripping heuristic: if most tracks end with a dot, remove it.
-    dot_count = sum(1 for t in tracks if t.title.endswith("."))
-    if tracks and dot_count > len(tracks) * 0.8:
-        for t in tracks:
-            if t.title.endswith("."):
-                t.title = t.title[:-1].strip()
-
-    return Mix(tracks=tracks)
+    return build_mix_from_lines(lines, format_guess=format_guess, extract_feat=extract_feat)
 
 
 def main() -> None:
@@ -107,6 +80,12 @@ def main() -> None:
     )
 
     parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output the parsed tracklist as JSON instead of a CUE sheet.",
+    )
+
+    parser.add_argument(
         "-y", "--yes", action="store_true", help="Overwrite output file without asking."
     )
 
@@ -133,12 +112,20 @@ def main() -> None:
 
     # Process models
     mix = process_input(lines, args.format, args.extract_feat)
+    mix.source = "stdin" if args.input is sys.stdin else "file"
 
     if args.audio:
         mix.audio_file = Path(args.audio)
 
-    # Generate CUE
-    cue_content = generate_cue_sheet(mix, args.separator, include_labels=args.include_labels)
+    # Generate output
+    if args.json:
+        output_content = json.dumps(mix_to_dict(mix), indent=2, ensure_ascii=False) + "\n"
+        output_encoding = "utf-8"
+        label = "JSON tracklist"
+    else:
+        output_content = generate_cue_sheet(mix, args.separator, include_labels=args.include_labels)
+        output_encoding = "utf-8-sig"
+        label = "CUE sheet"
 
     # Output handling
     if args.output:
@@ -148,15 +135,15 @@ def main() -> None:
                 print("Aborted.", file=sys.stderr)
                 sys.exit(0)
 
-        args.output.write_text(cue_content, encoding="utf-8-sig")
-        print(f"Successfully wrote CUE sheet to {args.output}", file=sys.stderr)
+        args.output.write_text(output_content, encoding=output_encoding)
+        print(f"Successfully wrote {label} to {args.output}", file=sys.stderr)
     else:
         # Print to stdout
         # stdout handles its own encoding, but we should probably encode to utf-8 if piping?
         # sys.stdout.write normally takes a string and encodes to sys.stdout.encoding.
         # But if we want emojis to work in bash stdout on Windows, it might be tricky.
         # Python 3 handles this decently.
-        sys.stdout.write(cue_content)
+        sys.stdout.write(output_content)
 
 
 if __name__ == "__main__":
