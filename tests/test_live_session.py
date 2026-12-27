@@ -328,3 +328,96 @@ def test_jsonl_reporter_events():
         assert lines[2]["title"] == "Track 2"
 
     asyncio.run(run())
+
+
+def test_live_session_video_switch_clears_stale_metadata_and_defers_comments():
+    async def run() -> None:
+        mpv = FakeMpvClient(
+            {
+                "path": "https://www.youtube.com/watch?v=mixaaaa",
+                "media-title": "Mix A",
+                "duration": 600.0,
+                "chapter-list": [
+                    {"time": 0.0, "title": "Artist A1 - Song A1"},
+                    {"time": 180.0, "title": "Artist A2 - Song A2"},
+                ],
+                "metadata": {},
+                "pause": False,
+                "idle-active": False,
+                "playback-time": 10.0,
+            }
+        )
+        reporter = RecordingReporter()
+        comment_calls: list[str] = []
+
+        def fake_fetch(url: str, max_comments: int) -> dict[str, Any]:
+            comment_calls.append(url)
+            return {
+                "title": "Mix B",
+                "comments": [
+                    {
+                        "text": (
+                            "00:00 Artist B1 - Song B1\n"
+                            "03:00 Artist B2 - Song B2\n"
+                            "06:00 Artist B3 - Song B3\n"
+                        )
+                    }
+                ],
+            }
+
+        session = LiveSession(mpv, reporter, comment_fetcher=fake_fetch)
+        await session.start()
+        assert len(reporter.updates) == 1
+        assert reporter.updates[0].album == "Mix A"
+        clears_before = reporter.clears
+
+        # Switching path must clear Mix A without reusing stale metadata or fetching comments yet
+        mpv.props.update(
+            {
+                "path": "https://www.youtube.com/watch?v=mixbbbb",
+                "media-title": "Mix B",
+                "duration": 540.0,
+                "chapter-list": [],
+                "metadata": {"ytdl_description": "No timestamps."},
+                "playback-time": 0.0,
+            }
+        )
+        await mpv.emit(
+            {
+                "event": "property-change",
+                "name": "path",
+                "data": "https://www.youtube.com/watch?v=mixbbbb",
+            }
+        )
+        await asyncio.sleep(0.02)
+        assert reporter.clears == clears_before + 1
+        assert len(reporter.updates) == 1
+        assert comment_calls == []
+
+        # Early metadata/chapter property changes before file-loaded must not launch comments
+        await mpv.emit(
+            {
+                "event": "property-change",
+                "name": "metadata",
+                "data": {"ytdl_description": "Still no timestamps."},
+            }
+        )
+        await asyncio.sleep(0.02)
+        assert comment_calls == []
+
+        # Once file-loaded fires, fresh snapshot loads and comment fallback resolves Mix B
+        await mpv.emit({"event": "file-loaded"})
+        for _ in range(20):
+            if len(reporter.updates) >= 2:
+                break
+            await asyncio.sleep(0.01)
+
+        assert comment_calls == ["https://www.youtube.com/watch?v=mixbbbb"]
+        assert len(reporter.updates) == 2
+        assert reporter.updates[1].album == "Mix B"
+        assert reporter.updates[1].artist == "Artist B1"
+        assert reporter.updates[1].title == "Song B1"
+
+        await session.close()
+
+    asyncio.run(run())

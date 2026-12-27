@@ -65,7 +65,7 @@ class _Win32OverlappedPipe:
         if sys.platform != "win32":
             raise RuntimeError("_Win32OverlappedPipe is only supported on Windows.")
 
-        self._kernel32: Any = getattr(ctypes, "windll").kernel32
+        self._kernel32: Any = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         self._configure_prototypes()
 
     def _configure_prototypes(self) -> None:

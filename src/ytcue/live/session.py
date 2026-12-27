@@ -189,7 +189,7 @@ class LiveSession:
         for observer_id, prop_name in _OBSERVED_PROPERTIES:
             await self._ipc.observe_property(observer_id, prop_name)
         await self._fetch_initial_snapshot()
-        await self._resolve_current_media(allow_comment_fetch=True)
+        await self._resolve_current_media(allow_comment_fetch=bool(self._path))
 
     async def close(self) -> None:
         """Cancels any in-flight background work and clears the reporter."""
@@ -278,8 +278,11 @@ class LiveSession:
             new_path = data if isinstance(data, str) else None
             if new_path != self._path:
                 self._path = new_path
+                self._media_title = None
+                self._duration = None
+                self._chapters = []
+                self._metadata = {}
                 await self._begin_new_media()
-                await self._resolve_current_media(allow_comment_fetch=True)
         elif name == "media-title":
             self._media_title = data if isinstance(data, str) else None
             if self._mix is not None and self._media_title:
@@ -304,11 +307,11 @@ class LiveSession:
                 return
             self._chapters = incoming
             if is_youtube_url(self._path):
-                await self._resolve_current_media(allow_comment_fetch=True)
+                await self._resolve_current_media(allow_comment_fetch=False)
         elif name == "metadata":
             self._metadata = data if isinstance(data, dict) else {}
             if is_youtube_url(self._path):
-                await self._resolve_current_media(allow_comment_fetch=True)
+                await self._resolve_current_media(allow_comment_fetch=False)
         elif name == "pause":
             new_paused = bool(data)
             if new_paused != self._paused:
