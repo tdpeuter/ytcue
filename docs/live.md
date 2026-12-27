@@ -1,77 +1,83 @@
 # Live track reporting for mpv
 
-`ytcue-live` reports individual track metadata while `mpv` streams a YouTube mix as one continuous file. It does not split streams or write `.cue` files.
+`ytcue-live` reports individual track metadata while `mpv` streams a YouTube mix as one continuous file. It does not split streams or write `.cue` files. For offline CUE sheets, see the [usage guide](usage.md).
 
-On Linux it publishes an MPRIS player on D-Bus (`org.mpris.MediaPlayer2.ytcue.instance<pid>`). On Windows it publishes to System Media Transport Controls (SMTC). For scripting or debugging, `--sink jsonl` prints newline-delimited JSON events to stdout.
+On Linux it publishes an MPRIS player on D-Bus (`org.mpris.MediaPlayer2.ytcue.instance<pid>`, identity `ytcue`). On Windows it publishes to System Media Transport Controls (SMTC). With `--sink jsonl` it prints newline-delimited JSON events to stdout instead.
 
 ## How it works
 
-1. `ytcue-live` attaches to `mpv` over JSON IPC (a Unix socket on Linux, an overlapped named pipe on Windows).
-2. It reads `chapter-list` and `metadata.ytdl_description` directly from `mpv` and picks whichever source yields more tracks. That path makes zero extra requests to YouTube.
-3. If neither source has at least two tracks, it fetches top-sorted comments in the background without pausing playback.
-4. Once it resolves a mix, it writes the parsed tracks back into `mpv`'s `chapter-list` and pushes per-track artist, title, album, duration, artwork, and track-relative position to the active reporter.
-5. For non-YouTube files, single-track videos, and idle state, the reporter stays unregistered or disabled.
+1. `ytcue-live` attaches to `mpv` over JSON IPC: a Unix socket on Linux, a named pipe on Windows.
+2. It reads `chapter-list` and `metadata.ytdl_description` from `mpv` and uses whichever has more tracks. This makes no extra request to YouTube.
+3. If neither has at least 2 tracks, it fetches the top comments in the background without pausing playback.
+4. Once it resolves a mix, it writes the tracks back into `mpv`'s `chapter-list`, shows a 3-second OSD message such as `ytcue: 12 tracks (chapters)`, and sends artist, title, album, duration, artwork, and track-relative position to the reporter.
+5. For local files, single-track videos, and idle state, the reporter stays unregistered or disabled.
 
-Because each track reports its own duration, scrobblers apply the 50% or 4-minute threshold to the track instead of the full mix length.
+Each track reports its own duration. Scrobblers therefore apply the 50% or 4-minute threshold to the track, not to the whole mix.
 
 ## Install
-
-Install the live extra for your platform:
 
 ```bash
 uv pip install -e ".[live]"
 ```
 
-On Linux this installs `dbus-fast`. On Windows it installs the WinRT `Windows.Media` packages. `--sink jsonl` needs no extra dependencies.
+On Linux this installs `dbus-fast`. On Windows it installs the WinRT `Windows.Media` packages. `--sink jsonl` needs no extra packages.
 
-Install the `mpv` Lua hook so `mpv <youtube-url>` starts `ytcue-live` automatically:
+To start `ytcue-live` automatically when `mpv` opens a YouTube URL, install the Lua hook:
 
 ```bash
 ytcue-live install-mpv
 ```
 
-That copies `ytcue.lua` to:
+This copies `ytcue.lua` to:
 
-- Linux: `$XDG_CONFIG_HOME/mpv/scripts/ytcue.lua` (or `~/.config/mpv/scripts/ytcue.lua`)
+- Linux: `$XDG_CONFIG_HOME/mpv/scripts/ytcue.lua`, or `~/.config/mpv/scripts/ytcue.lua`
 - Windows: `%APPDATA%\mpv\scripts\ytcue.lua`
 
-To remove it, run `ytcue-live install-mpv --uninstall`. Pass `--dir <path>` to target a different scripts folder.
+Pass `--dir <path>` to use another scripts folder. Remove the hook with `ytcue-live install-mpv --uninstall`, plus the same `--dir` if you used one.
 
 ## Usage
 
-Automatic mode works after running `install-mpv`:
+With the hook installed, open a YouTube URL in `mpv`:
 
 ```bash
-mpv "https://www.youtube.com/watch?v=..."
+mpv "https://www.youtube.com/watch?v=abc123"
 ```
 
-You can also launch `mpv` through `ytcue-live` without installing the Lua script. Pass extra `mpv` flags after `--`:
+Without the hook, launch `mpv` through `ytcue-live`. It starts `mpv` with an IPC server and terminates `mpv` when `ytcue-live` ends. Flags after `--` go to `mpv`:
 
 ```bash
-ytcue-live "https://www.youtube.com/watch?v=..." -- --no-video
+ytcue-live "https://www.youtube.com/watch?v=abc123" -- --no-video
 ```
 
-Attach directly to an already running `mpv` instance that has `--input-ipc-server` set:
+To attach to a running `mpv` that was started with `--input-ipc-server`, pass `--ipc`. A URL and `--ipc` are mutually exclusive.
 
 ```bash
 ytcue-live --ipc /tmp/mpv.sock --sink jsonl
 ```
 
-Options:
+| Option | Default | Effect |
+|---|---|---|
+| `--ipc <path>` | none | Attach to an existing `mpv` socket or named pipe. |
+| `--sink <name>` | `auto` | `auto`, `mpris`, `smtc`, or `jsonl`. `auto` picks `mpris` on Linux and `smtc` on Windows. |
+| `-f, --format <mode>` | `auto` | `auto`, `artist-title`, or `title-artist`. |
+| `--extract-feat` | off | Move `(feat. ...)` credits into the artist field. |
+| `--no-comments` | off | Skip the comment fallback. |
+| `--max-comments <n>` | 100 | Comments to scan during the fallback. |
+| `--no-osd` | off | Hide the OSD message when a mix loads. |
 
-| Flag | Purpose |
-|---|---|
-| `--ipc <path>` | Attach to an existing `mpv` JSON IPC socket or named pipe |
-| `--sink <name>` | `auto` (default), `mpris`, `smtc`, or `jsonl` |
-| `-f, --format <mode>` | `auto`, `artist-title`, or `title-artist` |
-| `--extract-feat` | Move `(feat. ...)` credits into the artist field |
-| `--no-comments` | Skip background comment fallback |
-| `--max-comments <n>` | Limit top-sorted comments scanned during fallback (default 100) |
-| `--no-osd` | Suppress the brief `mpv` OSD message when a mix loads |
+### JSONL events
+
+`--sink jsonl` emits one JSON object per line:
+
+- `track_changed` when the active track changes. It carries the fields shown in the [README](../README.md#report-individual-tracks-while-streaming-a-mix-in-mpv).
+- `state_changed` on play, pause, or seek. It carries the same fields.
+- `cleared` when playback stops being a tracked mix, such as a new file, idle state, or a video with no tracklist. It carries only `event`.
 
 ## Lua hook configuration
 
-Create `script-opts/ytcue.conf` inside your `mpv` config directory to override defaults:
+The hook starts `ytcue-live` for `youtube.com/watch` and `youtu.be` URLs only. It reuses `mpv`'s `input-ipc-server` if you set one. Otherwise it creates `ytcue-mpv-<pid>` in `$TMPDIR` (or `/tmp`) on Linux, and the pipe `\\.\pipe\ytcue-mpv-<pid>` on Windows.
+
+To override the defaults, create `script-opts/ytcue.conf` in your `mpv` config directory:
 
 ```ini
 executable=ytcue-live
@@ -81,24 +87,26 @@ format=auto
 extract_feat=no
 ```
 
+The hook does not expose `--max-comments` or `--no-osd`.
+
 ## Scrobbler setup
 
-### Linux (Pano Scrobbler, rescrobbled, mpris-scrobbler)
+### Linux
 
-Install and run your MPRIS scrobbler. When a mix starts, `ytcue-live` claims `org.mpris.MediaPlayer2.ytcue.instance<pid>` with Identity `ytcue`.
+Run an MPRIS scrobbler such as Pano Scrobbler, `rescrobbled`, or `mpris-scrobbler`. When a mix starts, `ytcue-live` claims `org.mpris.MediaPlayer2.ytcue.instance<pid>`.
 
-If you also run `mpv-mpris`, disable raw `mpv` in your scrobbler when you want to avoid duplicate scrobbles during mixes. For example, in `rescrobbled` whitelist `ytcue` or ignore `mpv`; in Pano Scrobbler disable `mpv` in the app list if you only want mix tracks from `ytcue`, or keep both disabled only when a mix plays.
+If you also run `mpv-mpris`, your scrobbler sees two players for one stream and can scrobble the whole mix as one song. Ignore `mpv` in the scrobbler and keep `ytcue`. In `rescrobbled`, whitelist `ytcue` or ignore `mpv`. In Pano Scrobbler, disable `mpv` in the app list.
 
-Media keys (`Play`, `Pause`, `Next`, `Previous`, `Seek`, `SetPosition`) sent to the `ytcue` MPRIS player control `mpv` directly. `Next` jumps to the next track in the mix. `Previous` restarts the current track after 3 seconds, or jumps to the previous track before that.
+Media keys sent to the `ytcue` player control `mpv` directly. They are `Play`, `Pause`, `Next`, `Previous`, `Seek`, and `SetPosition`. `Next` jumps to the next track. `Previous` restarts the current track if it has played more than 3 seconds, and otherwise jumps to the previous track.
 
-### Windows (Pano Scrobbler and SMTC)
+### Windows
 
-`ytcue-live` publishes through a headless WinRT `MediaPlayer` and `SystemMediaTransportControls`. It does not touch audio output. It enables SMTC while a mix plays and disables it again on single tracks, local files, or exit.
+`ytcue-live` publishes through a headless WinRT `MediaPlayer` and `SystemMediaTransportControls`. It does not touch audio output. It enables SMTC while a mix plays and disables it on single tracks, local files, and exit.
 
-Live Windows smoke testing against Pano Scrobbler is still pending. When testing on Windows, verify these items:
+Live Windows testing against Pano Scrobbler is still pending. Check these items on Windows:
 
-1. Run `mpv <mix-url>` (or `ytcue-live <mix-url>`) and confirm `ytcue-live.exe` connects over `\\.\pipe\ytcue-mpv-<pid>`.
-2. Confirm the Windows media overlay displays the current track title, artist, album (mix title), thumbnail, and per-track duration.
-3. Confirm Pano Scrobbler detects the track change when crossing a chapter boundary and when skipping with `Next` or `Previous`.
-4. Confirm Pano Scrobbler scrobbles a track shorter than 4 minutes once half of its duration plays.
-5. Confirm opening a local file or a single-track YouTube video disables the SMTC card.
+1. Run `mpv <mix-url>` and confirm `ytcue-live.exe` connects over `\\.\pipe\ytcue-mpv-<pid>`. If you launch `ytcue-live <mix-url>` instead, the pipe is `\\.\pipe\ytcue-live-<pid>`.
+2. Confirm the Windows media overlay shows the current track title, artist, album (the mix title), thumbnail, and per-track duration.
+3. Confirm Pano Scrobbler detects the track change when playback crosses a chapter boundary and when you skip with `Next` or `Previous`.
+4. Confirm Pano Scrobbler scrobbles a track shorter than 4 minutes once half of its duration has played.
+5. Confirm that opening a local file or a single-track YouTube video disables the SMTC card.

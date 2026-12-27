@@ -1,35 +1,36 @@
-# MusicBee CUE Sheet Compatibility
+# MusicBee compatibility
 
-This document describes the requirements for a CUE sheet to be correctly recognized and used by [MusicBee](https://getmusicbee.com/).
+This page lists what a CUE sheet needs for [MusicBee](https://getmusicbee.com/) to load it, and what `ytcue` writes.
 
-## File Requirements
+## File requirements
 
 | Requirement | Detail |
 |---|---|
-| **Encoding** | UTF-8 with BOM (`utf-8-sig`). Without the BOM, MusicBee may interpret Unicode characters as ANSI, causing mojibake. |
-| **File name** | Must match the audio file name (e.g., `mix.flac` → `mix.cue`). |
-| **Location** | Must be in the same directory as the audio file it references. |
-| **Extension** | `.cue` |
+| Encoding | UTF-8 with BOM (`utf-8-sig`). Without the BOM, MusicBee can read Unicode as ANSI and show garbled text. |
+| File name | Same base name as the audio file, such as `mix.flac` and `mix.cue`. |
+| Location | Same folder as the audio file. |
 
-## FILE Command
+`ytcue` writes the BOM whenever it writes the file itself: `-o`, `ytcue` on an audio file, `ytcue-batch`, and `ytcue-auto`. A shell redirect such as `> mix.cue` writes no BOM, so use `-o` for MusicBee.
 
-The `FILE` command must reference the **exact filename** (including extension) of the audio file.
+## FILE line
+
+The `FILE` line names the audio file, with its extension:
 
 ```
 FILE "mix.flac" WAVE
 ```
 
-### File Type Keywords
-
-| Audio Format | CUE Type | Notes |
+| Audio format | CUE type | Notes |
 |---|---|---|
-| `.wav`, `.flac`, `.aiff` | `WAVE` | MusicBee treats `WAVE` as a generic lossless container. |
-| `.mp3` | `MP3` | Must use `MP3` explicitly for MP3 files. |
-| `.ogg`, `.opus`, `.m4a` | `WAVE` | No formal CUE type exists; `WAVE` is the safest fallback. |
+| `.wav`, `.flac`, `.aiff`, `.aif` | `WAVE` | MusicBee treats `WAVE` as a generic lossless container. |
+| `.mp3` | `MP3` | MP3 files must use `MP3`. |
+| `.ogg`, `.opus`, `.m4a`, `.aac`, `.wma` | `WAVE` | CUE has no type for these. `WAVE` is the safest fallback. |
 
-## Track Structure
+Without `-a` and without a local audio file, `ytcue` writes `FILE "audio.flac" WAVE`. Pass `-a` to set the real name.
 
-Each track block must follow this order:
+## Track blocks
+
+Each track follows this order:
 
 ```
   TRACK 01 AUDIO
@@ -38,31 +39,27 @@ Each track block must follow this order:
     INDEX 01 MM:SS:FF
 ```
 
-- **TITLE**: Required. Double quotes inside values should be escaped or replaced with single quotes.
-- **PERFORMER**: Optional at track level. If omitted, inherits disc-level `PERFORMER`.
-- **INDEX 01**: Required. Format is `MM:SS:FF` where FF is frames (00–74). Minutes can exceed 99 for long mixes.
+- `TITLE` is required. `ytcue` replaces double quotes inside values with single quotes.
+- `PERFORMER` is optional. If you omit it, the track inherits the disc-level `PERFORMER`, which `ytcue` sets to `Various Artists`. `ytcue` leaves it out when the parser finds no artist.
+- `INDEX 01` is required. `FF` is a frame count from 00 to 74. `ytcue` always writes `00`. Minutes can pass 99 for long mixes.
 
-## Multiple Artists
+## Multiple artists
 
-MusicBee recognizes `;` as the separator for multiple artists in `PERFORMER` fields:
+MusicBee reads `;` as the separator between artists in `PERFORMER`:
 
 ```
     PERFORMER "Artist A; Artist B"
 ```
 
-## Optional REM Fields
+`ytcue` converts commas in artist names to `;` by default. Change it with `-s`. Featured artists join the same way. See [Featured artists](heuristics.md#featured-artists).
 
-```
-REM GENRE "Mix"
-REM DATE 2024
-REM LABEL "Record Label"
-```
+## REM fields
 
-These are metadata hints. MusicBee reads `REM GENRE` and `REM DATE` for library organization.
+`ytcue` writes `REM GENRE "Mix"` on every sheet and `REM LABEL "Record Label"` on each track when you pass `--include-labels`. It does not write `REM DATE`. MusicBee reads `REM GENRE` and `REM DATE` for library organization.
 
-## Common Pitfalls
+## Common problems
 
-- **Wrong FILE type**: Using `WAVE` for an `.mp3` file may cause MusicBee to fail to load tracks.
-- **Missing BOM**: Without UTF-8 BOM, non-ASCII characters (emojis, accented letters) will appear garbled.
-- **Filename mismatch**: If the `FILE` command references a different filename than the actual audio file, MusicBee will silently ignore the CUE sheet.
-- **Quotes in metadata**: Unescaped `"` inside `TITLE` or `PERFORMER` values will break the CUE parser.
+- A `WAVE` type on an `.mp3` file can stop MusicBee from loading the tracks.
+- Without the BOM, non-ASCII characters such as emoji and accented letters appear garbled.
+- If the `FILE` name differs from the real audio file name, MusicBee ignores the CUE sheet without an error.
+- An unescaped `"` in `TITLE` or `PERFORMER` breaks the CUE parser. `ytcue` avoids this by replacing it.

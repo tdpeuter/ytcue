@@ -1,12 +1,12 @@
 # ytcue
 
-*Note: This repository was written as an experiment exploring AI-assisted development with Google Antigravity.*
+*Note: This repository is an experiment in AI-assisted development with Google Antigravity.*
 
-A modular Python CLI tool suite for turning YouTube mix tracklists into MusicBee-compatible CUE sheets, structured JSON, or live per-track metadata in `mpv`. Each tool does one job and composes over pipes.
+ytcue is a set of small Python command-line tools. They turn YouTube mix tracklists into MusicBee-compatible CUE sheets, structured JSON, or live per-track metadata while `mpv` streams the mix. Each tool does one job and composes over pipes.
 
 ## What ytcue does
 
-YouTube mixes usually arrive as one long audio file or stream. Music players and scrobblers treat the whole mix as a single song, so track names never update and tracks under 4 minutes miss scrobble thresholds. `ytcue` finds the tracklist from YouTube chapters, the video description, or the top comments, splits each line into artist and title, and outputs it in the format your player needs.
+A YouTube mix usually arrives as one long audio file or stream. Players and scrobblers treat it as a single song, so track names never update and the scrobbler logs the whole mix once instead of each track. `ytcue` finds the tracklist in the YouTube chapters, the video description, or the top comments, splits each line into artist and title, and outputs the format your player needs.
 
 ### Turn a downloaded mix into a chaptered CUE sheet
 
@@ -14,7 +14,7 @@ YouTube mixes usually arrive as one long audio file or stream. Music players and
 ytcue mix.flac
 ```
 
-`ytcue` reads tags from `mix.flac` (including any embedded YouTube URL), pulls the tracklist, and writes `mix.cue`:
+`ytcue` reads the tags from `mix.flac` (including an embedded YouTube URL), fetches the tracklist, and writes `mix.cue`:
 
 ```cue
 REM GENRE "Mix"
@@ -70,9 +70,9 @@ ytcue-live install-mpv
 mpv "https://www.youtube.com/watch?v=abc123"
 ```
 
-`mpv` plays the mix as one continuous stream with no file splitting. When a mix loads, `ytcue-live` reads `chapter-list` and `metadata.ytdl_description` directly from `mpv` (falling back to comments in the background if needed), writes parsed tracks back into `mpv`'s chapter list, and publishes per-track artist, title, album, artwork, and track duration to MPRIS on Linux or SMTC on Windows. Scrobblers like Pano Scrobbler see each track's real duration instead of the full mix length, so songs under 4 minutes scrobble properly.
+`mpv` plays the mix as one continuous stream, with no file splitting. When the mix loads, `ytcue-live` reads `chapter-list` and `metadata.ytdl_description` from `mpv`, and falls back to the top comments in the background if neither has a tracklist. It writes the parsed tracks back into `mpv`'s chapter list. It also publishes each track's artist, title, album, artwork, and duration to MPRIS on Linux or SMTC on Windows. Scrobblers such as Pano Scrobbler see the track's real duration instead of the mix length, so tracks under 4 minutes scrobble.
 
-For scripts or debugging, attach with `--sink jsonl`:
+For scripts or debugging, attach to a running `mpv` with `--sink jsonl`:
 
 ```bash
 ytcue-live --ipc /tmp/mpv.sock --sink jsonl
@@ -84,61 +84,57 @@ ytcue-live --ipc /tmp/mpv.sock --sink jsonl
 
 ## Installation
 
+ytcue needs Python 3.10 or newer. Install it from a clone of this repository:
+
 ```bash
 uv pip install -e .
 
-# Include MPRIS (Linux) or SMTC (Windows) dependencies for ytcue-live
+# Add MPRIS (Linux) or SMTC (Windows) dependencies for ytcue-live
 uv pip install -e ".[live]"
 ```
 
-For full YouTube compatibility, install [Deno](https://deno.land/) (`winget install --id=DenoLand.Deno` on Windows).
+`ytcue-live` also needs `mpv` on your `PATH`. For full YouTube support, install [Deno](https://deno.land/). See [YouTube JavaScript runtimes](docs/usage.md#youtube-javascript-runtimes).
 
-## Quick Start
+## Quick start
 
 ```bash
-# From multiple local audio files (auto-searches each, writes .cue files)
-ytcue track1.mp3 track2.flac URL1
+# Local audio files: search YouTube for each file and write a .cue next to it
+ytcue track1.mp3 track2.flac
 
-# Batch: interactively process folders or multiple files
-ytcue-batch ./my_mixes/ file1.mp3
+# A URL: print the CUE sheet to stdout, or write it with -o
+ytcue -a mix.flac -o mix.cue "https://www.youtube.com/watch?v=abc123"
 
-# Fully autonomous: recursively process directories or multiple files
-ytcue-auto ./music_library/ file1.mp3
+# A folder, with a prompt for each file
+ytcue-batch ./my_mixes/
+
+# A folder tree, with no prompts
+ytcue-auto ./music_library/
 ```
 
-## Tool Suite
+## Tools
 
 | Tool | Purpose |
 |---|---|
-| `ytcue` | All-in-one orchestrator (chapters/description → comments fallback → CUE or JSON) |
+| `ytcue` | All-in-one: chapters, then description, then comments, to CUE or JSON |
 | `ytcue-live` | Live track reporter for `mpv` (MPRIS on Linux, SMTC on Windows, JSONL) |
-| `ytcue-batch` | Interactive batch processing for directories |
-| `ytcue-auto` | Fully autonomous recursive processing |
-| `ytcue-parse` | Core parser: tracklist text → CUE sheet or JSON |
-| `ytdesc` | Fetch YouTube description → stdout |
-| `ytcomments` | Find tracklist in comments → stdout |
-| `ytaudio-query` | Audio file tags → search query string |
-
-## Piping Examples
-
-```bash
-ytdesc "https://youtube..." | ytcue-parse -a mix.flac > mix.cue
-ytcomments "https://youtube..." | ytcue-parse -a mix.flac > mix.cue
-ytcue --json "https://youtube..."
-ytcue-live --ipc /tmp/mpv.sock --sink jsonl
-```
+| `ytcue-batch` | Interactive processing of folders and files |
+| `ytcue-auto` | Unattended recursive processing of folders and files |
+| `ytcue-parse` | Tracklist text on stdin or from a file to CUE or JSON |
+| `ytdesc` | Print a YouTube description |
+| `ytcomments` | Print the tracklist comment of a video |
+| `ytaudio-query` | Print a YouTube search query built from an audio file's tags |
 
 ## Documentation
 
-- **[Usage Guide](docs/usage.md)** — Detailed tool reference, options, and composition examples
-- **[Live Track Reporting](docs/live.md)** — Streaming YouTube mixes in `mpv` with MPRIS, SMTC, or JSONL
-- **[Parsing Heuristics](docs/heuristics.md)** — How the parser splits artists, titles, and handles edge cases
-- **[MusicBee Compatibility](docs/musicbee.md)** — CUE sheet format requirements for MusicBee
+- [Usage guide](docs/usage.md) covers every command, its options, and pipe examples.
+- [Live track reporting](docs/live.md) covers `ytcue-live`, the `mpv` hook, and scrobbler setup.
+- [Parsing heuristics](docs/heuristics.md) explains how the parser splits artists and titles.
+- [MusicBee compatibility](docs/musicbee.md) lists the CUE format MusicBee requires.
 
 ## Contributing
 
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to get started.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT. See [LICENSE](LICENSE).

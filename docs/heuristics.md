@@ -1,28 +1,40 @@
-# Parsing Heuristics
+# Parsing heuristics
 
-The `ytcue` program tries to intelligently extract track titles and artist names from raw YouTube chapter or description lines. Since YouTube descriptions don't enforce a standardized format, this tool relies on a series of heuristics located in `src/ytcue/heuristics.py`.
+YouTube descriptions have no standard format, so `ytcue` splits each tracklist line into artist and title with a set of rules. This page lists them. The code lives in three files:
 
-This document explains the strategies the program takes to split text boundaries.
+- `src/ytcue/core/parser.py` finds timestamps and labels.
+- `src/ytcue/core/tracklist.py` applies list-wide rules.
+- `src/ytcue/core/heuristics.py` splits single lines and extracts featured artists.
 
-## 0. Timestamp Parsing (`parser.py`)
+YouTube chapter titles skip timestamp parsing and go through the same splitting rules as description lines.
 
-### Supported Timestamp Formats
-The parser recognizes timestamps in the following formats at the beginning of a line:
-- `MM:SS` or `HH:MM:SS` (colons)
-- `MM.SS` or `HH.MM.SS` (dots)
-- `[MM:SS]` or `[HH:MM:SS]` (bracketed)
+## Timestamps
 
-### Timestamp Separators
-Some YouTube descriptions use a separator character between the timestamp and the track info:
+A line is a track only if it starts with a timestamp. The parser ignores every other line.
+
+| Form | Example |
+|---|---|
+| `MM:SS` or `H:MM:SS` | `03:15`, `1:02:30` |
+| `MM.SS` | `03.15` |
+| Bracketed | `[03:15]`, `[1:02:30]` |
+| Track number prefix | `1. 03:15`, `01 - 03:15` |
+
+The hour field needs a colon, so dots work for `MM.SS` only. The track number prefix keeps `1. 00:00` from reading as an hour.
+
+Between the timestamp and the track text, the parser skips any run of hyphens, en dashes, em dashes, horizontal bars, colons, pipes, and spaces:
+
 ```
 00:00 | ASC - Vapour Trail
 06:48 - Eusebeia - More Than Lucky
 1:00:14 – Pixl - Empath
 ```
-The parser handles various characters as separators transparently, including hyphens `-`, en-dashes `–`, em-dashes `—`, colons `:`, and pipes `|`. These are consumed during the timestamp parsing phase and never reach the track splitting heuristics.
 
-### Label/Publisher Extraction
-Some descriptions include the record label on the line immediately following each track:
+None of these separators reach the splitting rules.
+
+## Label extraction
+
+Some descriptions put the record label on the line after each track:
+
 ```
 00:00 | ASC - Vapour Trail
 Over/Shadow
@@ -30,63 +42,69 @@ Over/Shadow
 06:48 | Eusebeia - More Than Lucky
 Modern Conveniences
 ```
-The `parse_lines_with_labels` function peeks at the next non-empty line after each timestamp line. If that line is **not** itself a timestamped track, it is captured as the track's `label`. This label can be optionally included in the CUE output as a `REM LABEL` comment per track via the `--include-labels` flag.
 
-## 1. Tracklist-Level Evaluation
+`parse_lines_with_labels` checks the next non-empty line after each track. If that line has no timestamp, it becomes the track's `label`. `--include-labels` writes it to the CUE sheet as a `REM LABEL` line.
 
-Before processing individual lines, the program evaluates the entire tracklist (all parsed lines) in `src/ytcue/cli.py` to identify unified patterns.
+## Tracklist-wide rules
 
-- If a significant majority of lines (e.g., > 60%) contain the string `" by "` and fewer than 40% contain a hyphen (`"-"`), the program enforces `"by"` as the *primary separator* for the entire list.
-- If this check doesn't pass, the program processes each line individually, assuming a hyphen (`-`) as the primary separator by default.
+Before splitting lines, `ytcue` looks at the whole list.
 
-## 2. Line-by-Line Splitting (`split_track_string`)
+- If more than 60% of the lines contain ` by ` and fewer than 40% contain ` - `, the list uses `by` as its separator.
+- Otherwise each line uses the dash rules below.
+- After splitting, if more than 80% of the titles end with a period, the parser strips the trailing period from all of them.
 
-### The Hyphen Separator (`-`)
-By default, the easiest and most common separator is a hyphen surrounded by spaces: ` - `.
-If `artist-title` or `title-artist` format is specifically provided by the user, the program simply blindly takes the first half as the artist/title and the remaining joined halves as the other.
+## Splitting a line
 
-If the requested format is `auto` (default) and a hyphen exists, the program falls back to probabilistic heuristics to decide which side is the Title and which is the Artist:
-- **Title Keywords:** Left side is heavily favored if it contains `remix`, `edit`, `mix`, or `dub`. (Counter-balanced against the right side).
-- **Quotes:** The presence of single or double quotes adds weight (`"`, `'`, `’`).
-- **Parentheses:** The presence of both `(` and `)` adds weight.
+### Format flag
 
-### The "by" Separator (`by`)
-When a line doesn't contain a hyphen, or if the tracklist-level evaluation determined `"by"` is the primary separator, the program attempts to split the string on the word `"by"`. 
+`-f artist-title` takes the text before the first dash as the artist. `-f title-artist` takes it as the title. Both skip the scoring below. With `-f auto`, the default, the parser scores each line. A line with no separator becomes a title with no artist.
 
-Because "by" is a common English word, checking for it inline is extremely prone to false positives (e.g., "Stand by Me", "Down by the River"). The `_find_by_split` function utilizes several smart safeguards:
+### Dash separator
 
-1. **Backwards Evaluation**: Assumes the *last* valid occurrence of "by" usually separates Title and Artist.
-2. **Bracket & Quote Evasion**: Ignores any `"by"` found inside balanced parentheses `()`, brackets `[]`, or quote blocks `""`, `''`.
-3. **Pronoun Avoidance**: Ignored if the right side is a standalone pronoun like `me`, `you`, `him`, `it`, `them`.
-4. **Article Avoidance**: Ignored if the right side starts with `the `, `a `, or `an ` and is followed by lowercase words (suggesting a sentence clause rather than a formalized band name).
-5. **Verb Avoidance**: Ignored if the left side ends with common positional verbs like `stand`, `down`, `close`, `pass`, `fly`, `go` (e.g., "Stand by Me").
+The separator is a hyphen, en dash, em dash, or horizontal bar with a space on each side. The text before the first separator is the left part, and the rest is the right part.
 
-### "Mixed" and "Remix" Tag Cleanup
-YouTube Music and DJ sets often natively append tags like `(Mixed)` or `[Mixed]` to the end of track names or artists. Because they use brackets and parentheses, they can heavily bias the auto-formatting heuristics if they wind up on the Artist side of the string, and they incorrectly clutter the CUE `PERFORMER` fields.
+With `-f auto`, the parser scores whether the left part is the title:
 
-To prevent this, `ytcue` performs a case-insensitive, global extraction of any `(Mixed)` or `[Mixed]` tags across the entire trackline string immediately before running any of the separation heuristics listed above. The tags are safely stored in memory.
+| Signal | Score |
+|---|---|
+| Left part contains `remix`, `edit`, `mix`, or `dub` | +2 |
+| Left part contains a quote (`"`, `'`, or `’`) | +1 |
+| Left part contains both `(` and `)` | +1 |
+| Right part contains `remix`, `edit`, `mix`, or `dub` | -2 |
+| Right part contains both `(` and `)` | -1 |
 
-Additionally, after a string is split, the program performs one last pass on the isolated **Artist** string to extract any standalone `(Remix)`, `[Remix]`, or tailing `" Remix"` words that shouldn't be formally stored in the CUE `PERFORMER` parameters. 
+A score above 0 makes the left part the title. Otherwise the left part is the artist.
 
-Finally, all extracted `(Mixed)` and `Remix` variations are cleanly appended to the **Title** string, where they logically belong!
+### "by" separator
 
-### Long Dash Support
-In addition to standard hyphens `-`, the heuristic separator detection now supports en-dashes `–` and em-dashes `—`. These are commonly used in YouTube descriptions when copy-pasted from other sources.
+When the list uses `by`, each line splits on every ` by `. The first part is the title and the rest is the artist. A line with no `by` falls back to the dash rules.
 
-### Trailing Dot Cleanup
-Some tracklists contain trailing periods at the end of every line (e.g., `"Artist - Title."`). If `ytcue` detects that more than 80% of the tracks in a list end with a period, it will automatically strip the trailing period from all track titles to ensure clean metadata.
+A line with no dash can still split on `by`, as in `Song by Artist`. The word is common in titles, so `_find_by_split` tests the occurrences from last to first and skips any match that looks like part of a title:
 
-## 3. Embellishment Extraction (`extract_feat_artists`)
+1. The match sits inside parentheses, brackets, or quotes.
+2. The text after it is a pronoun: `me`, `you`, `him`, `her`, `it`, `us`, or `them`.
+3. The text after it starts with `the`, `a`, or `an` followed by a lowercase word, as in `Down by the river`. `Song by The Beatles` still splits.
+4. The text before it ends with `stand`, `down`, `close`, `surrounded`, `passed`, `pass`, `fly`, `go`, or `went`, as in `Stand by Me`.
 
-Once a string has successfully been cut into a `Title` and `Artist`, the program offers an optional `extract_feat` feature. When enabled, it natively searches both the `Title` AND the `Artist` string for expressions that designate featured guests.
+The first match that passes all four checks splits the line. If none does, the line keeps no artist.
 
-Supported patterns:
-- `(feat. XYZ)`, `[feat. XYZ]`
-- `(ft. XYZ)`, `[ft. XYZ]`
-- `(featuring XYZ)`, `[featuring XYZ]`
-- `feat XYZ` / `ft XYZ` at the tail end of the string
-- `(with XYZ)`, `[with XYZ]`
-- `(w/ XYZ)`, `[w/ XYZ]`
-- `(prod. XYZ)`, `[prod. XYZ]` — producer credits
+### Mixed and remix tags
 
-The identified artist `XYZ` is removed from its original location and normalized. It is then intelligently deduplicated and appended to the final Artist string using semicolons (e.g. `Main Artist; XYZ`), ready for direct export into the CUE performer metadata.
+DJ sets from YouTube Music often end track names with `(Mixed)` or `[Mixed]`. These tags skew the dash scoring and clutter `PERFORMER`.
+
+- Before any splitting, `ytcue` removes every `(Mixed)` and `[Mixed]`, case-insensitive.
+- After splitting, it removes `(Remix)`, `[Remix]`, and a trailing ` Remix` from the artist.
+- It appends all removed tags to the end of the title.
+
+## Featured artists
+
+With `--extract-feat`, `ytcue` searches both the title and the artist for these patterns:
+
+- `(feat. XYZ)` and `[feat. XYZ]`
+- `(ft. XYZ)` and `[ft. XYZ]`
+- `(featuring XYZ)` and `[featuring XYZ]`
+- `feat XYZ`, `ft XYZ`, and `featuring XYZ` at the end of the string, up to the next hyphen
+- `(with XYZ)`, `[with XYZ]`, `(w/ XYZ)`, and `[w/ XYZ]`
+- `(prod. XYZ)` and `[prod. XYZ]`, which covers producer credits
+
+`ytcue` removes each match from where it was found and appends the name to the artist, skipping names the artist already contains. The separator is `;`, so `Main Artist (feat. XYZ)` becomes `Main Artist; XYZ`. The `-s` option changes the separator in the CUE sheet.
