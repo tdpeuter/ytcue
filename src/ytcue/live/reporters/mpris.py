@@ -218,7 +218,11 @@ class _MprisPlayerInterface(ServiceInterface):
 
     @method(name="SetPosition")
     def set_position(self, track_id: DBusObjectPath, position_us: DBusInt64) -> None:
-        if self._state is not None and track_id != build_track_id(self._state):
+        state = self._state
+        if state is None or track_id != build_track_id(state) or position_us < 0:
+            return
+        duration = state.duration_seconds
+        if duration is not None and position_us > round(duration * _MICROSECONDS):
             return
         self._schedule(self._callbacks.set_position(position_us / _MICROSECONDS))
 

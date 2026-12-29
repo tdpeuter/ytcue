@@ -160,6 +160,8 @@ def test_mpris_lifecycle_position_and_controls():
         reporter._player.previous_track()
         reporter._player.seek(2_500_000)
         reporter._player.set_position(build_track_id(state), 60_000_000)
+        reporter._player.set_position(build_track_id(state), -1)
+        reporter._player.set_position(build_track_id(state), 180_000_001)
         reporter._player.set_position("/org/ytcue/Track/999/0", 1_000_000)  # Ignored
         await asyncio.sleep(0.01)
 
