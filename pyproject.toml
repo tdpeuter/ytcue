@@ -17,6 +17,13 @@ dev = [
     "mypy>=1.9.0",
     "pytest-cov>=4.1.0",
 ]
+live = [
+    "dbus-fast>=4.0.0; sys_platform == 'linux'",
+    "winrt-Windows.Foundation>=2.0.0; sys_platform == 'win32'",
+    "winrt-Windows.Media>=2.0.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Playback>=2.0.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=2.0.0; sys_platform == 'win32'",
+]
 
 [project.scripts]
 ytcue-parse = "ytcue.cli.parser:main"
@@ -26,6 +33,7 @@ ytaudio-query = "ytcue.cli.query:main"
 ytcue = "ytcue.cli.ytcue.main:main"
 ytcue-batch = "ytcue.cli.ytcue.batch:main"
 ytcue-auto = "ytcue.cli.ytcue.auto:main"
+ytcue-live = "ytcue.cli.live:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -58,4 +66,5 @@ dev = [
     "ruff>=0.9.0",
     "mypy>=1.9.0",
     "pytest-cov>=4.1.0",
+    "dbus-fast>=4.0.0; sys_platform == 'linux'",
 ]

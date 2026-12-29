@@ -1,148 +1,150 @@
-# Usage Guide
+# Usage guide
 
-## Orchestrators
+This guide covers every command except `ytcue-live`, which has its own page: [Live track reporting](live.md). For the install steps, see the [README](../README.md#installation).
 
-### `ytcue` — All-in-One
+## Generating CUE sheets
 
-The simplest way to generate a CUE sheet. Give it one or more URLs or audio files (auto-generates .cue files for each):
+### `ytcue`
+
+`ytcue` takes one or more sources. A source is a YouTube URL, a search query, or the path to a local audio file.
 
 ```bash
-# From a local audio file
+# One audio file: writes mix.cue next to it
 ytcue mix.flac
 
-# From multiple files and URLs
-ytcue mix1.flac mix2.mp3 "https://youtube.com/watch?v=..."
+# Several sources
+ytcue mix1.flac mix2.mp3 "https://www.youtube.com/watch?v=abc123"
+
+# A URL with an explicit audio name and output path
+ytcue -a mix.flac -o mix.cue "https://www.youtube.com/watch?v=abc123"
 ```
 
-**What it does:**
-1. Reads audio file metadata to build a YouTube search query.
-2. Fetches the video description.
-3. If no timestamps found, automatically tries fetching from comments.
-4. Generates the CUE sheet (auto-named from the audio file).
-5. Uses the video/audio title as the CUE sheet title.
+For each source, `ytcue`:
 
-### `ytcue-batch` — Interactive Batch
+1. Builds a YouTube search query from the audio file's tags, if the source is a file. An embedded YouTube URL wins. Otherwise the query is `artist - title`, then the title alone, then the file name. Generic artists such as "Various Artists" are skipped.
+2. Fetches the video, then picks the tracklist from its chapters or its description, whichever has more tracks. At least 2 tracks are required, except that CUE output also accepts a description with a single timestamp.
+3. Falls back to the top comments if neither has a tracklist. Use `--no-comments` to skip this step.
+4. Writes the CUE sheet. The mix title is the audio file's title tag for a local file and the video title otherwise.
 
-Process directories or specific audio files missing CUE sheets with human-in-the-loop confirmation:
+Where the output goes depends on the source:
+
+- An audio file writes `<name>.cue` next to the file and sets the file's grouping tag to the mix title.
+- A URL or query prints to stdout unless you pass `-o`.
+- `-a` and `-o` apply to a single source. With several sources, `ytcue` ignores them and warns.
+- To save JSON for an audio file, pass `-o`. Without it, `ytcue` uses the `.cue` path.
+
+Progress and warnings go to stderr, so stdout stays clean for redirection. Redirected output has no UTF-8 BOM, which MusicBee needs. Prefer `-o` when you write a CUE sheet. See [MusicBee compatibility](musicbee.md#file-requirements).
+
+### `ytcue-batch`
+
+`ytcue-batch` walks audio files that have no `.cue` file and asks you about each one. It takes files and folders. It does not recurse into subfolders.
 
 ```bash
 ytcue-batch ./my_mixes/ file1.mp3 file2.m4a
 ```
 
-For each file, it will:
-1. Extract metadata from the audio file to build a YouTube search query.
-2. Prompt you for a URL (or auto-search on Enter, `s` to skip).
-3. Fetch the description. If empty, offer to try comments interactively.
-4. Preview parsed tracks and ask for confirmation before writing.
+For each file it:
 
-### `ytcue-auto` — Fully Autonomous
+1. Prompts for a YouTube URL. Enter searches with the tag-based query, and `s` skips the file.
+2. Fetches the description. If it has no timestamps, it offers to try the comments, or lets you paste a tracklist.
+3. Shows the track count and the first three parsed tracks, then asks you to confirm.
+4. Writes the CUE sheet and the grouping tag. It asks before it overwrites an existing `.cue`, unless you pass `-y`.
 
-Zero-interaction recursive processing for directories or specific files:
+`ytcue-batch` reads the description and comments only. It ignores YouTube chapters.
+
+### `ytcue-auto`
+
+`ytcue-auto` does the same job without prompts. It takes files and folders and recurses into folders.
 
 ```bash
 ytcue-auto ./music_library/ some_other_mix.mp3
 ```
 
-For every audio file missing a `.cue` sheet (recursively), it will:
-1. Auto-search YouTube using the file's metadata.
-2. Try the description, then fall back to comments.
-3. Generate and write the CUE sheet — no prompts, no interaction.
-4. Report a summary of successes/failures at the end.
+For each audio file without a `.cue`, it searches YouTube with the tag-based query, tries the description, then the comments, and writes the CUE sheet and grouping tag. It prints a count of successes and failures at the end. Like `ytcue-batch`, it ignores chapters. `-y` overwrites existing `.cue` files.
 
----
+### `ytcue-parse`
 
-## Standalone Tools
-
-Each tool is independent and designed for piping.
-
-### `ytdesc` — Fetch YouTube Descriptions
-
-```bash
-# Print a video's description to stdout
-ytdesc "https://youtube.com/watch?v=..."
-
-# Pipe directly into the CUE generator
-ytdesc "https://youtube.com/watch?v=..." | ytcue -a mix.flac -o mix.cue
-```
-
-### `ytcomments` — Find Tracklists in Comments
-
-Scans up to 100 top-sorted comments and picks the one with the most timestamps:
-
-```bash
-ytcomments "https://youtube.com/watch?v=..."
-
-# Pipe into the CUE generator
-ytcomments "https://youtube.com/watch?v=..." | ytcue -a mix.flac -o mix.cue
-```
-
-### `ytaudio-query` — Extract Search Queries from Audio Tags
-
-Reads TinyTag metadata (artist, title) from an audio file and prints a search string:
-
-```bash
-ytaudio-query mix.flac
-# Output: "DJ Shadow - Essential Mix 2016"
-```
-
-### `ytcue` — Core Parser
-
-Reads a tracklist from stdin or a file and generates a CUE sheet:
+`ytcue-parse` turns tracklist text into a CUE sheet or JSON. It does no network calls. It reads a file argument or stdin and ignores every line that does not start with a timestamp, so you can pipe a raw description.
 
 ```bash
 # From a file
-ytcue description.txt -a mix.flac -o mix.cue
+ytcue-parse description.txt -a mix.flac -o mix.cue
 
 # From stdin
-cat tracklist.txt | ytcue -a mix.flac
+cat tracklist.txt | ytcue-parse -a mix.flac -o mix.cue
+
+# As JSON
+ytcue-parse description.txt --json
 ```
 
----
+Without `-o` it prints to stdout. Run interactively with no file and no pipe, it prints the help text and exits with status 1. The parser rules are in [Parsing heuristics](heuristics.md).
 
-## Composition Examples
+## Fetching text
 
-The standalone tools compose freely via piping:
+These tools print to stdout so they pipe into `ytcue-parse`. Messages go to stderr.
+
+### `ytdesc`
+
+Prints a video's description. The argument is a URL or a search query. The tool exits with status 1 when the video has no description.
 
 ```bash
-# Manual pipeline: description → CUE
-ytdesc "https://youtube..." | ytcue -a mix.flac > mix.cue
-
-# Manual pipeline: comments → CUE
-ytcomments "https://youtube..." | ytcue -a mix.flac > mix.cue
-
-# Full auto: audio tags → search → description → CUE
-ytaudio-query mix.flac | xargs -I {} ytdesc "{}" | ytcue -a mix.flac > mix.cue
+ytdesc "https://www.youtube.com/watch?v=abc123"
 ```
 
----
+### `ytcomments`
 
-## `ytcue` Options
+Scans the top-sorted comments, prints the one with the most timestamps, and exits with status 1 if that comment has fewer than 3. It scans 100 comments by default. `--max <n>` changes the limit. On Unix, the comment fetch times out after 30 seconds.
 
-| Flag | Description |
-|---|---|
-| `-a, --audio` | Audio file name to reference in the CUE sheet |
-| `-o, --output` | Output CUE file path (stdout if omitted) |
-| `-f, --format` | `auto`, `artist-title`, or `title-artist` |
-| `-s, --separator` | Artist separator (default: `; ` for MusicBee) |
-| `--extract-feat` | Extract `(feat. XYZ)` into the performer field |
-| `--include-labels` | Include record labels as `REM LABEL` comments |
-| `-y, --yes` | Overwrite output without prompting |
+```bash
+ytcomments --max 200 "https://www.youtube.com/watch?v=abc123"
+```
 
----
+### `ytaudio-query`
 
-## Emoji Support
+Prints the search query `ytcue` would build from an audio file's tags. See the order in the [`ytcue`](#ytcue) steps.
 
-CUE sheets are saved using `UTF-8 with BOM` encoding, ensuring emojis and Unicode characters render correctly in Windows media players like MusicBee and foobar2000.
+```bash
+ytaudio-query mix.flac
+# DJ Shadow - Essential Mix 2016
+```
 
-## Non-Tracklist Text
+## Pipe examples
 
-The parser automatically ignores lines that don't begin with a timestamp. You can safely pipe entire raw YouTube descriptions without manual cleanup.
+```bash
+# Description to CUE
+ytdesc "https://www.youtube.com/watch?v=abc123" | ytcue-parse -a mix.flac -o mix.cue
 
-## YouTube JavaScript Runtimes
+# Comments to CUE
+ytcomments "https://www.youtube.com/watch?v=abc123" | ytcue-parse -a mix.flac -o mix.cue
 
-Recent YouTube changes require `yt-dlp` to use a JavaScript interpreter for metadata extraction. If you see warnings about missing JS runtimes or YouTube fails to return descriptions, install **Deno**:
+# Audio tags to search to description to CUE
+ytdesc "$(ytaudio-query mix.flac)" | ytcue-parse -a mix.flac -o mix.cue
+```
 
-- **Windows:** `winget install --id=DenoLand.Deno`
-- **Linux:** `curl -fsSL https://deno.land/install.sh | sh`
+## Options
 
-The tools automatically suppress the benign "No supported JavaScript runtime" warning to keep your console clean.
+`-f`, `-s`, `--extract-feat`, `--include-labels`, `--max-comments`, and `-y` mean the same thing in every tool that accepts them.
+
+| Option | Tools | Default | Effect |
+|---|---|---|---|
+| `-a, --audio <name>` | `ytcue`, `ytcue-parse` | none | Audio file name for the CUE `FILE` line. Without it, `ytcue-parse` and URL runs of `ytcue` write `audio.flac`. |
+| `-o, --output <path>` | `ytcue`, `ytcue-parse` | stdout | Write to a file, with a UTF-8 BOM for CUE sheets. |
+| `-f, --format <mode>` | `ytcue`, `ytcue-parse`, `ytcue-batch`, `ytcue-auto`, `ytcue-live` | `auto` | `auto`, `artist-title`, or `title-artist`. |
+| `-s, --separator <text>` | `ytcue`, `ytcue-parse`, `ytcue-batch`, `ytcue-auto` | `; ` | Separator for `PERFORMER` when a track has several artists. Commas in artist names become this separator. |
+| `--extract-feat` | all of the above | off | Move `(feat. ...)` credits into the artist field. |
+| `--include-labels` | `ytcue`, `ytcue-parse`, `ytcue-batch`, `ytcue-auto` | off | Write record labels as `REM LABEL` lines. |
+| `--json` | `ytcue`, `ytcue-parse` | off | Output the tracklist as JSON instead of a CUE sheet. |
+| `--no-comments` | `ytcue`, `ytcue-live` | off | Skip the comment fallback. |
+| `--max-comments <n>` | `ytcue`, `ytcue-auto`, `ytcue-live` | 100 | Comments to scan during the fallback. |
+| `-y, --yes` | `ytcue`, `ytcue-parse`, `ytcue-batch`, `ytcue-auto` | off | Overwrite existing output without asking. |
+
+`--include-labels` reads the label from the line after each timestamped track. See [Label extraction](heuristics.md#label-extraction).
+
+## YouTube JavaScript runtimes
+
+`yt-dlp` needs a JavaScript runtime to extract some YouTube metadata. If descriptions come back empty or you see warnings about a missing runtime, install [Deno](https://deno.land/):
+
+- Windows: `winget install --id=DenoLand.Deno`
+- Linux: `curl -fsSL https://deno.land/install.sh | sh`
+
+The tools hide the "No supported JavaScript runtime" warning.
