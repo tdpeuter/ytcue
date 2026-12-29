@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from ytcue.core.diagnostics import Diagnostic, Severity, emit_diagnostic
 from ytcue.live.ipc import MpvIpcClient
 from ytcue.live.reporters import create_reporter
 from ytcue.live.session import LiveSession
@@ -132,6 +133,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Disable mpv OSD status messages when a mix is detected.",
     )
     parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show informational resolution diagnostics on stderr "
+        "(warnings and errors are always shown).",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="Suppress diagnostic messages on stderr.",
+    )
+    parser.add_argument(
         "--uninstall",
         action="store_true",
         help="(install-mpv) Remove ytcue.lua from the mpv scripts directory.",
@@ -190,6 +204,13 @@ async def _run_session_on_ipc(
         set_position=lambda pos: _call_cb("set_position", pos),
     )
 
+    def _on_diagnostic(diag: Diagnostic) -> None:
+        if getattr(args, "quiet", False):
+            return
+        if diag.severity == Severity.INFO and not getattr(args, "verbose", False):
+            return
+        emit_diagnostic(diag, stream=sys.stderr)
+
     reporter = create_reporter(args.sink, callbacks)
     session = LiveSession(
         ipc,
@@ -199,6 +220,7 @@ async def _run_session_on_ipc(
         allow_comments=not args.no_comments,
         max_comments=args.max_comments,
         show_osd=not args.no_osd,
+        on_diagnostic=_on_diagnostic,
     )
     session_ref.append(session)
 

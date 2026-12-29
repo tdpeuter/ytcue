@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 from ytcue.live.ipc import MpvDisconnectedError, MpvIpcClient, MpvIpcError
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix domain socket test")
 def test_mpv_ipc_roundtrip_and_events(tmp_path: Path):
     async def run() -> None:
         sock_path = str(tmp_path / "mpv.sock")
@@ -80,6 +82,7 @@ def test_mpv_ipc_roundtrip_and_events(tmp_path: Path):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix domain socket test")
 def test_mpv_ipc_disconnect_and_timeout(tmp_path: Path):
     async def run() -> None:
         missing_sock = str(tmp_path / "does-not-exist.sock")
@@ -105,6 +108,7 @@ def test_mpv_ipc_disconnect_and_timeout(tmp_path: Path):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix domain socket test")
 def test_mpv_ipc_command_from_event_handler_does_not_deadlock(tmp_path: Path):
     async def run() -> None:
         sock_path = str(tmp_path / "reentrant.sock")
@@ -164,5 +168,15 @@ def test_mpv_ipc_command_from_event_handler_does_not_deadlock(tmp_path: Path):
                 assert set_calls == [["set_property", "chapter-list", []]]
             finally:
                 await client.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows named pipe test")
+def test_mpv_ipc_win32_missing_pipe_times_out():
+    async def run() -> None:
+        client = MpvIpcClient(r"\\.\pipe\ytcue-nonexistent-test-pipe")
+        with pytest.raises(MpvDisconnectedError):
+            await client.connect(timeout=0.15, retry_interval=0.05)
 
     asyncio.run(run())

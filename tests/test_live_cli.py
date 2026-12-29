@@ -37,6 +37,14 @@ def test_parse_cli_args_modes():
     assert args.dir == Path("/tmp/scripts")
     assert extra == []
 
+    args, extra = parse_cli_args(["--ipc", "/tmp/mpv.sock", "-v"])
+    assert args.verbose is True
+    assert args.quiet is False
+
+    args, extra = parse_cli_args(["--ipc", "/tmp/mpv.sock", "-q"])
+    assert args.quiet is True
+    assert args.verbose is False
+
 
 def test_default_mpv_scripts_dir():
     linux_xdg = default_mpv_scripts_dir(

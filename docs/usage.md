@@ -60,7 +60,7 @@ For each file it:
 ytcue-auto ./music_library/ some_other_mix.mp3
 ```
 
-For each audio file without a `.cue`, it searches YouTube with the tag-based query, tries the description, then the comments, and writes the CUE sheet and grouping tag. It prints a count of successes and failures at the end. Like `ytcue-batch`, it ignores chapters. `-y` overwrites existing `.cue` files.
+For each audio file without a `.cue`, it searches YouTube with the tag-based query, checks chapters and description (picking whichever has more tracks), falls back to comments, and writes the CUE sheet and grouping tag. It prints a processing summary with warnings and errors at the end. `-y` overwrites existing `.cue` files.
 
 ### `ytcue-parse`
 
