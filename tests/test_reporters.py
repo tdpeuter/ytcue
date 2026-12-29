@@ -1,6 +1,7 @@
 """Tests for MPRIS reporter, mocked Windows SMTC reporter, and create_reporter factory."""
 
 import asyncio
+import sys
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -10,13 +11,7 @@ import pytest
 from ytcue.live.reporters import create_reporter
 from ytcue.live.reporters.base import ControlCallbacks, NowPlayingState
 from ytcue.live.reporters.jsonl import JsonlReporter
-from ytcue.live.reporters.mpris import (
-    MPRIS_OBJECT_PATH,
-    MprisReporter,
-    build_mpris_metadata,
-    build_track_id,
-)
-from ytcue.live.reporters.smtc import SmtcReporter, _WinrtBackend
+from ytcue.live.reporters.smtc import SmtcReporter, _load_winrt_backend, _WinrtBackend
 
 
 def _make_callbacks(log: list[tuple[str, Any]]) -> ControlCallbacks:
@@ -82,7 +77,10 @@ class FakeDbusBus:
         self.connected = False
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="MPRIS requires Linux and dbus-fast")
 def test_build_mpris_metadata():
+    from ytcue.live.reporters.mpris import build_mpris_metadata
+
     state = _sample_state()
     meta = build_mpris_metadata(state)
     assert meta["mpris:trackid"].value == "/org/ytcue/Track/7/1"
@@ -99,7 +97,10 @@ def test_build_mpris_metadata():
     assert "mpris:length" not in no_artist
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="MPRIS requires Linux and dbus-fast")
 def test_mpris_lifecycle_position_and_controls():
+    from ytcue.live.reporters.mpris import MPRIS_OBJECT_PATH, MprisReporter, build_track_id
+
     async def run() -> None:
         now = [100.0]
         log: list[tuple[str, Any]] = []
@@ -337,13 +338,21 @@ def test_smtc_reporter_with_fake_backend():
 
 def test_create_reporter_factory(monkeypatch):
     callbacks = _make_callbacks([])
+    is_linux = sys.platform == "linux"
     assert isinstance(create_reporter("jsonl", callbacks), JsonlReporter)
 
     monkeypatch.setattr("sys.platform", "linux")
-    assert isinstance(create_reporter("auto", callbacks), MprisReporter)
+    if is_linux:
+        from ytcue.live.reporters.mpris import MprisReporter
+
+        assert isinstance(create_reporter("auto", callbacks), MprisReporter)
 
     with pytest.raises(RuntimeError, match="Windows"):
         create_reporter("smtc", callbacks)
+
+    monkeypatch.setattr("sys.platform", "win32")
+    assert isinstance(create_reporter("auto", callbacks), SmtcReporter)
+    assert isinstance(create_reporter("smtc", callbacks), SmtcReporter)
 
     monkeypatch.setattr("sys.platform", "darwin")
     with pytest.raises(RuntimeError, match="jsonl"):
@@ -351,3 +360,9 @@ def test_create_reporter_factory(monkeypatch):
 
     with pytest.raises(ValueError, match="Unknown reporter sink"):
         create_reporter("bogus", callbacks)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WinRT SMTC packages are Windows-only")
+def test_smtc_winrt_backend_imports_on_windows():
+    backend = _load_winrt_backend()
+    assert backend.media_player_cls is not None
