@@ -64,6 +64,10 @@ ytcue-live --ipc /tmp/mpv.sock --sink jsonl
 | `--no-comments` | off | Skip the comment fallback. |
 | `--max-comments <n>` | 100 | Comments to scan during the fallback. |
 | `--no-osd` | off | Hide the OSD message when a mix loads. |
+| `-v, --verbose` | off | Show informational resolution diagnostics on stderr. |
+| `-q, --quiet` | off | Suppress diagnostic messages on stderr. |
+
+Diagnostics (warnings by default, plus info with `-v`) go to stderr so stdout stays clean for `--sink jsonl`.
 
 ### JSONL events
 
@@ -75,7 +79,7 @@ ytcue-live --ipc /tmp/mpv.sock --sink jsonl
 
 ## Lua hook configuration
 
-The hook starts `ytcue-live` for `youtube.com/watch` and `youtu.be` URLs only. It reuses `mpv`'s `input-ipc-server` if you set one. Otherwise it creates `ytcue-mpv-<pid>` in `$TMPDIR` (or `/tmp`) on Linux, and the pipe `\\.\pipe\ytcue-mpv-<pid>` on Windows.
+The hook starts `ytcue-live` for `youtube.com/watch`, `youtube.com/live/`, and `youtu.be` URLs only. It reuses `mpv`'s `input-ipc-server` if you set one. Otherwise it creates `ytcue-mpv-<pid>` in `$TMPDIR` (or `/tmp`) on Linux, and the pipe `\\.\pipe\ytcue-mpv-<pid>` on Windows.
 
 To override the defaults, create `script-opts/ytcue.conf` in your `mpv` config directory:
 

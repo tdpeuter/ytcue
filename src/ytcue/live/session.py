@@ -10,7 +10,9 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from ytcue.core.comments import find_tracklist_comment
+from ytcue.core.diagnostics import Diagnostic, DiagnosticCallback, Severity, diagnose_mix
 from ytcue.core.models import Mix, Track
+from ytcue.core.parser import parse_lines
 from ytcue.core.tracklist import (
     MIN_MIX_TRACKS,
     build_mix_from_lines,
@@ -176,6 +178,7 @@ class LiveSession:
         show_osd: bool = True,
         comment_timeout: float = COMMENT_FETCH_TIMEOUT,
         comment_fetcher: CommentFetcher | None = None,
+        on_diagnostic: DiagnosticCallback | None = None,
     ) -> None:
         self._ipc = ipc
         self._reporter = reporter
@@ -186,6 +189,7 @@ class LiveSession:
         self._show_osd = show_osd
         self._comment_timeout = comment_timeout
         self._comment_fetcher: CommentFetcher = comment_fetcher or _default_comment_fetcher
+        self._on_diagnostic = on_diagnostic
 
         self._path: str | None = None
         self._media_title: str | None = None
@@ -208,6 +212,17 @@ class LiveSession:
         self._injected_chapter_sig: list[tuple[float, str]] | None = None
         self._comment_task: asyncio.Task[None] | None = None
         self._comments_attempted_gen: int | None = None
+        self._warned_before_first_track: bool = False
+
+    def _emit_diagnostic(
+        self, severity: Severity, message: str, track_index: int | None = None
+    ) -> None:
+        if self._on_diagnostic is None:
+            return
+        with contextlib.suppress(Exception):
+            self._on_diagnostic(
+                Diagnostic(severity=severity, message=message, track_index=track_index)
+            )
 
     def build_control_callbacks(self) -> ControlCallbacks:
         """Builds callbacks forwarding OS media controls back to mpv."""
@@ -228,6 +243,12 @@ class LiveSession:
             for observer_id, prop_name in _OBSERVED_PROPERTIES:
                 await self._ipc.observe_property(observer_id, prop_name)
             await self._fetch_initial_snapshot()
+            if self._path and not is_youtube_url(self._path) and not self._idle_active:
+                self._emit_diagnostic(Severity.INFO, f"Skipping non-YouTube media: {self._path}")
+            elif is_youtube_url(self._path) and not self._media_loaded:
+                self._emit_diagnostic(
+                    Severity.INFO, f"Waiting for mpv to finish loading {self._path}..."
+                )
             await self._resolve_current_media(
                 allow_comment_fetch=bool(self._path) and self._media_loaded
             )
@@ -321,6 +342,8 @@ class LiveSession:
     async def _handle_file_loaded(self) -> None:
         await self._fetch_initial_snapshot()
         await self._begin_new_media()
+        if self._path and not is_youtube_url(self._path) and not self._idle_active:
+            self._emit_diagnostic(Severity.INFO, f"Skipping non-YouTube media: {self._path}")
         await self._resolve_current_media(allow_comment_fetch=True)
 
     async def _handle_property_change(self, name: Any, data: Any) -> None:
@@ -414,24 +437,37 @@ class LiveSession:
             await self._activate_mix(mix)
             return
 
-        if (
-            allow_comment_fetch
-            and self._allow_comments
-            and self._mix is None
-            and self._comments_attempted_gen != self._generation
-        ):
-            self._comments_attempted_gen = self._generation
-            generation = self._generation
-            self._comment_task = asyncio.create_task(
-                self._fetch_comments_and_activate(
-                    generation=generation,
-                    url=normalized_url,
-                    title=self._media_title,
-                    duration=self._duration,
-                    thumbnail=youtube_thumbnail_url(normalized_url),
+        if allow_comment_fetch:
+            chapter_count = len(self._chapters)
+            desc_ts = len(parse_lines(description.splitlines())) if description else 0
+            if (
+                self._allow_comments
+                and self._mix is None
+                and self._comments_attempted_gen != self._generation
+            ):
+                self._emit_diagnostic(
+                    Severity.INFO,
+                    f"No multi-track list in chapters ({chapter_count}) or description "
+                    f"({desc_ts} timestamps); fetching up to {self._max_comments} comments...",
                 )
-            )
-            return
+                self._comments_attempted_gen = self._generation
+                generation = self._generation
+                self._comment_task = asyncio.create_task(
+                    self._fetch_comments_and_activate(
+                        generation=generation,
+                        url=normalized_url,
+                        title=self._media_title,
+                        duration=self._duration,
+                        thumbnail=youtube_thumbnail_url(normalized_url),
+                    )
+                )
+                return
+            if not self._allow_comments and self._mix is None:
+                self._emit_diagnostic(
+                    Severity.WARNING,
+                    f"No multi-track list in chapters ({chapter_count}) or description "
+                    f"({desc_ts} timestamps); comment fallback is disabled.",
+                )
 
         if self._comment_task is None or self._comment_task.done():
             await self._reset_mix()
@@ -452,10 +488,21 @@ class LiveSession:
             )
         except asyncio.CancelledError:
             raise
-        except (asyncio.TimeoutError, Exception):
+        except asyncio.TimeoutError:
+            self._emit_diagnostic(
+                Severity.WARNING,
+                f"Comment fetch timed out after {self._comment_timeout:g}s; staying silent.",
+            )
+            return
+        except Exception as exc:
+            self._emit_diagnostic(Severity.WARNING, f"Comment fetch failed: {exc}")
             return
 
         if not comment_info:
+            self._emit_diagnostic(
+                Severity.WARNING,
+                "Could not fetch video comments from YouTube; staying silent.",
+            )
             return
 
         resolved_title = title or comment_info.get("title")
@@ -477,8 +524,20 @@ class LiveSession:
         )
         if resolved_mix is None:
             comments = comment_info.get("comments") or []
+            if not comments:
+                self._emit_diagnostic(
+                    Severity.WARNING,
+                    "No comments returned for this video; staying silent.",
+                )
+                return
             tracklist = find_tracklist_comment(comments, self._max_comments)
             if not tracklist:
+                scanned = min(len(comments), self._max_comments)
+                self._emit_diagnostic(
+                    Severity.WARNING,
+                    f"Scanned {scanned} comments; no comment had enough timestamps "
+                    "for a tracklist (minimum 3).",
+                )
                 return
 
             comment_mix = build_mix_from_lines(
@@ -492,6 +551,11 @@ class LiveSession:
                 source="comments",
             )
             if len(comment_mix.tracks) < MIN_MIX_TRACKS:
+                self._emit_diagnostic(
+                    Severity.WARNING,
+                    f"Tracklist comment yielded fewer than {MIN_MIX_TRACKS} tracks; "
+                    "staying silent.",
+                )
                 return
             resolved_mix = comment_mix
 
@@ -514,6 +578,14 @@ class LiveSession:
         self._mix_signature = signature
         self._session_id += 1
         self._active_track_index = None
+        self._warned_before_first_track = False
+
+        self._emit_diagnostic(
+            Severity.INFO,
+            f"Resolved {len(mix.tracks)} tracks from {mix.source or 'tracklist'}.",
+        )
+        for diag in diagnose_mix(mix, audio_duration=self._duration):
+            self._emit_diagnostic(diag.severity, diag.message, diag.track_index)
 
         mpv_chapters = _build_mpv_chapters(mix.tracks)
         target_sig = _chapter_signature(mpv_chapters)
@@ -539,6 +611,13 @@ class LiveSession:
 
         found = track_at_time(self._mix.tracks, self._playback_time)
         if found is None:
+            if self._mix.tracks and not self._warned_before_first_track:
+                self._warned_before_first_track = True
+                self._emit_diagnostic(
+                    Severity.INFO,
+                    f"Playback is before track 1 ({self._mix.tracks[0].start_time_str}); "
+                    "waiting to report.",
+                )
             if self._active_track_index is not None:
                 self._active_track_index = None
                 await self._reporter.clear()

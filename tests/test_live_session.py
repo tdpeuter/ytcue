@@ -3,11 +3,15 @@
 import asyncio
 import io
 import json
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from ytcue.core.diagnostics import Diagnostic, Severity
 from ytcue.live.ipc import EventHandler, MpvIpcClient
 from ytcue.live.reporters.base import NowPlayingState
 from ytcue.live.reporters.jsonl import JsonlReporter
@@ -470,6 +474,7 @@ def _start_mock_mpv_server(
     return asyncio.start_unix_server(handle_client, path=sock_path)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix domain socket test")
 def test_live_session_real_ipc_already_playing_chapters_emits_immediately(tmp_path: Path):
     async def run() -> None:
         sock_path = str(tmp_path / "chapters.sock")
@@ -511,6 +516,7 @@ def test_live_session_real_ipc_already_playing_chapters_emits_immediately(tmp_pa
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix domain socket test")
 def test_live_session_real_ipc_defers_comments_while_loading_and_handles_file_loaded(
     tmp_path: Path,
 ):
@@ -623,3 +629,83 @@ def test_live_session_close_does_not_hang_on_slow_comment_fetch():
     t0 = time.monotonic()
     asyncio.run(run())
     assert time.monotonic() - t0 < 1.0
+
+
+def test_live_session_emits_diagnostics():
+    async def run() -> None:
+        # Case 1: no local tracklist and comments lack a 3-timestamp tracklist
+        diags: list[Diagnostic] = []
+        mpv = FakeMpvClient(
+            {
+                "path": "https://www.youtube.com/watch?v=notlmix",
+                "media-title": "No Tracklist Mix",
+                "duration": 7200.0,
+                "chapter-list": [],
+                "metadata": {"ytdl_description": "Promo text only."},
+                "pause": False,
+                "idle-active": False,
+                "playback-time": 0.0,
+            }
+        )
+        reporter = RecordingReporter()
+
+        def no_tracklist_fetch(url: str, max_comments: int) -> dict[str, Any]:
+            return {
+                "title": "No Tracklist Mix",
+                "comments": [{"text": "11:04 rave all night - dj ip"}],
+            }
+
+        session = LiveSession(
+            mpv,
+            reporter,
+            comment_fetcher=no_tracklist_fetch,
+            on_diagnostic=diags.append,
+        )
+        await session.start()
+        for _ in range(50):
+            if any(d.severity == Severity.WARNING for d in diags):
+                break
+            await asyncio.sleep(0.01)
+
+        assert any(d.severity == Severity.INFO and "fetching up to" in d.message for d in diags)
+        assert any(
+            d.severity == Severity.WARNING and "no comment had enough timestamps" in d.message
+            for d in diags
+        )
+        await session.close()
+
+        # Case 2: resolved mix starting at 00:12 with missing artist and playback at 0.0
+        diags2: list[Diagnostic] = []
+        mpv2 = FakeMpvClient(
+            {
+                "path": "https://www.youtube.com/watch?v=warnmix",
+                "media-title": "Warn Mix",
+                "duration": 600.0,
+                "chapter-list": [
+                    {"time": 12.0, "title": "Intro Without Separator"},
+                    {"time": 180.0, "title": "Artist B - Track 2"},
+                ],
+                "metadata": {},
+                "pause": False,
+                "idle-active": False,
+                "playback-time": 0.0,
+            }
+        )
+        session2 = LiveSession(
+            mpv2,
+            RecordingReporter(),
+            allow_comments=False,
+            on_diagnostic=diags2.append,
+        )
+        await session2.start()
+        assert any(d.severity == Severity.INFO and "Resolved 2 tracks" in d.message for d in diags2)
+        assert any(
+            d.severity == Severity.WARNING
+            and d.track_index == 1
+            and "Could not determine artist" in d.message
+            for d in diags2
+        )
+        assert any(d.severity == Severity.INFO and "before track 1" in d.message for d in diags2)
+        await session2.close()
+
+    asyncio.run(run())
