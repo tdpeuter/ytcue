@@ -84,7 +84,22 @@ ytcue-live --ipc /tmp/mpv.sock --sink jsonl
 
 ## Installation
 
-ytcue needs Python 3.10 or newer. Install it from a clone of this repository:
+ytcue needs Python 3.10 or newer. The commands below work on Windows and Linux. Replace
+`0.1.0` with the latest version tag shown on [GitHub Releases](https://github.com/tdpeuter/ytcue/releases).
+
+Install the base tools:
+
+```bash
+uv tool install "https://github.com/tdpeuter/ytcue/releases/download/v0.1.0/ytcue-0.1.0-py3-none-any.whl"
+```
+
+To install `ytcue-live` with its MPRIS or SMTC dependencies:
+
+```bash
+uv tool install "ytcue[live] @ https://github.com/tdpeuter/ytcue/releases/download/v0.1.0/ytcue-0.1.0-py3-none-any.whl"
+```
+
+For development, clone the repository and install an editable copy:
 
 ```bash
 uv pip install -e .
