@@ -23,26 +23,7 @@ def parse_lines(lines: list[str]) -> list[tuple[str, str]]:
     Parses a list of text lines, extracting the timestamp and the remaining text.
     Returns a list of tuples: (timestamp_string, remaining_raw_text).
     """
-    parsed = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-
-        match = TIMESTAMP_PATTERN.search(line)
-        if match:
-            hours, minutes, seconds, raw_text = match.groups()
-
-            # Reconstruct standardized timestamp format HH:MM:SS or MM:SS
-            if hours:
-                timestamp = f"{int(hours):02d}:{int(minutes):02d}:{int(seconds):02d}"
-            else:
-                timestamp = f"{int(minutes):02d}:{int(seconds):02d}"
-
-            raw_text = raw_text.strip()
-            parsed.append((timestamp, raw_text))
-
-    return parsed
+    return [(timestamp, raw_text) for timestamp, raw_text, _ in parse_lines_with_labels(lines)]
 
 
 def parse_lines_with_labels(lines: list[str]) -> list[tuple[str, str, str | None]]:
@@ -70,19 +51,31 @@ def parse_lines_with_labels(lines: list[str]) -> list[tuple[str, str, str | None
                 timestamp = f"{int(minutes):02d}:{int(seconds):02d}"
 
             raw_text = raw_text.strip()
-
-            # Peek at the next non-empty line to see if it's a label (non-timestamped text)
             label = None
-            while i < len(lines):
-                next_line = lines[i].strip()
-                if not next_line:
-                    i += 1
-                    continue
-                # If the next non-empty line is NOT a timestamp, it's a label
-                if not TIMESTAMP_PATTERN.search(next_line):
-                    label = next_line
-                    i += 1
-                break
+
+            if not raw_text:
+                # Some tracklists put the timestamp on its own line before the track text
+                while i < len(lines):
+                    next_line = lines[i].strip()
+                    if not next_line:
+                        i += 1
+                        continue
+                    if not TIMESTAMP_PATTERN.search(next_line):
+                        raw_text = next_line
+                        i += 1
+                    break
+            else:
+                # Peek at the next non-empty line to see if it's a label (non-timestamped text)
+                while i < len(lines):
+                    next_line = lines[i].strip()
+                    if not next_line:
+                        i += 1
+                        continue
+                    # If the next non-empty line is NOT a timestamp, it's a label
+                    if not TIMESTAMP_PATTERN.search(next_line):
+                        label = next_line
+                        i += 1
+                    break
 
             parsed.append((timestamp, raw_text, label))
 
