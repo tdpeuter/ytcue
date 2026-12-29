@@ -1,61 +1,50 @@
 # Contributing to ytcue
 
-Thank you for your interest in contributing to `ytcue`! We welcome contributions from everyone.
+Contributions are welcome.
 
-## Getting Started
+## Getting started
 
-1.  **Fork the repository** on GitHub.
-2.  **Clone your fork** locally:
-    ```bash
-    git clone https://github.com/YOUR_USERNAME/ytcue.git
-    cd ytcue
-    ```
-3.  **Install the development environment**:
-    We use `uv` for dependency management.
-    ```bash
-    uv sync
-    ```
-4.  **Create a new branch** for your feature or bugfix:
-    ```bash
-    git checkout -b feature/your-feature-name
-    ```
+1. Fork the repository on GitHub.
+2. Clone your fork:
+   ```bash
+   git clone https://github.com/YOUR_USERNAME/ytcue.git
+   cd ytcue
+   ```
+3. Install the development environment with [uv](https://docs.astral.sh/uv/):
+   ```bash
+   uv sync
+   ```
+4. Create a branch:
+   ```bash
+   git checkout -b feature/your-feature-name
+   ```
 
-## Development Workflow
+## Checks
 
-### Code Style
-
-We use `ruff` for linting and formatting. Please ensure your code passes these checks before submitting a PR.
+Run these before you open a pull request. `ruff` and `mypy` are configured in `pyproject.toml` (line length 100, `mypy` strict mode).
 
 ```bash
 uv run ruff check .
 uv run ruff format .
-```
-
-### Type Checking
-
-We use `mypy` for static type checking.
-
-```bash
 uv run mypy src
-```
-
-### Testing
-
-We use `pytest` for testing. Please ensure all tests pass and add new tests for any new features.
-
-```bash
 uv run pytest
 ```
 
-## Submitting a Pull Request
+`pytest` prints a coverage report. Add tests for new features.
 
-1.  **Commit your changes** with descriptive commit messages.
-2.  **Push to your fork**:
-    ```bash
-    git push origin feature/your-feature-name
-    ```
-3.  **Open a Pull Request** on the main repository.
+## Documentation
 
-## Feedback and Questions
+If you change a command, flag, or default, update the matching page in `docs/` and the tool table in `README.md`. Each page has one job: `usage.md` for commands, `live.md` for `ytcue-live`, `heuristics.md` for parsing, `musicbee.md` for the CUE format.
 
-If you have any questions or feedback, please open an issue on GitHub.
+## Pull requests
+
+1. Commit with [Conventional Commits](https://www.conventionalcommits.org/) messages, such as `feat(cli): add --max-comments to ytcue-auto` or `docs(readme): update install steps`.
+2. Push to your fork:
+   ```bash
+   git push origin feature/your-feature-name
+   ```
+3. Open a pull request against the main repository.
+
+## Questions
+
+Open an issue on GitHub.

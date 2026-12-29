@@ -65,3 +65,32 @@ def test_parse_lines_with_labels_extraction():
     assert parsed[1] == ("06:48", "Eusebeia - More Than Lucky", "Modern Conveniences")
     assert parsed[2] == ("01:00:14", "Pixl - Empath", None)  # No label line
     assert parsed[3] == ("01:02:33", "Papa Shanti - Universal", "Döner Beat Records")
+
+
+def test_parse_lines_multiline_timestamp_before_track():
+    """Test 1001Tracklists-style comments where timestamps sit on their own line."""
+    lines = [
+        "Tracklist:",
+        "",
+        "01",
+        "00:12",
+        "Space 92 & Amber Broos - Disconnection",
+        "",
+        "02",
+        "04:04",
+        "",
+        "ID - ID",
+        "",
+        "03",
+        "07:12",
+        "08:00 Next Track Inline",
+    ]
+
+    expected_with_labels = [
+        ("00:12", "Space 92 & Amber Broos - Disconnection", None),
+        ("04:04", "ID - ID", None),
+        ("07:12", "", None),
+        ("08:00", "Next Track Inline", None),
+    ]
+    assert parse_lines_with_labels(lines) == expected_with_labels
+    assert parse_lines(lines) == [(ts, text) for ts, text, _ in expected_with_labels]
