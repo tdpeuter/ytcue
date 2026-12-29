@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -16,7 +17,7 @@ from ytcue.core.tracklist import (
     resolve_local_tracklist,
     track_at_time,
 )
-from ytcue.core.youtube import fetch_video_info
+from ytcue.core.youtube import COMMENT_FETCH_TIMEOUT, fetch_video_info
 from ytcue.live.ipc import MpvClientProtocol, MpvIpcError
 from ytcue.live.reporters.base import ControlCallbacks, NowPlayingState, Reporter
 
@@ -59,6 +60,10 @@ def extract_youtube_video_id(path: str | None) -> str | None:
             video_ids = parse_qs(parsed.query).get("v")
             if video_ids and _VIDEO_ID_RE.match(video_ids[0]):
                 return video_ids[0]
+        elif parsed.path.startswith("/live/"):
+            candidate = parsed.path[len("/live/") :].split("/")[0]
+            if candidate and _VIDEO_ID_RE.match(candidate):
+                return candidate
     elif host in ("youtu.be", "www.youtu.be"):
         candidate = parsed.path.lstrip("/").split("/")[0]
         if candidate and _VIDEO_ID_RE.match(candidate):
@@ -123,6 +128,35 @@ def _build_mpv_chapters(tracks: list[Track]) -> list[dict[str, Any]]:
     return chapters
 
 
+def _resolve_future_val(future: asyncio.Future[Any], value: Any) -> None:
+    if not future.done():
+        future.set_result(value)
+
+
+def _resolve_future_exc(future: asyncio.Future[Any], exc: BaseException) -> None:
+    if not future.done():
+        future.set_exception(exc)
+
+
+def _run_in_daemon_thread(fn: Callable[..., Any], *args: Any) -> asyncio.Future[Any]:
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[Any] = loop.create_future()
+
+    def target() -> None:
+        try:
+            result = fn(*args)
+        except BaseException as exc:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_resolve_future_exc, future, exc)
+        else:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_resolve_future_val, future, result)
+
+    thread = threading.Thread(target=target, name="ytcue-comment-fetch", daemon=True)
+    thread.start()
+    return future
+
+
 def _default_comment_fetcher(url: str, max_comments: int) -> dict[str, Any] | None:
     return fetch_video_info(url, get_comments=True, max_comments=max_comments)
 
@@ -140,6 +174,7 @@ class LiveSession:
         allow_comments: bool = True,
         max_comments: int = 100,
         show_osd: bool = True,
+        comment_timeout: float = COMMENT_FETCH_TIMEOUT,
         comment_fetcher: CommentFetcher | None = None,
     ) -> None:
         self._ipc = ipc
@@ -149,6 +184,7 @@ class LiveSession:
         self._allow_comments = allow_comments
         self._max_comments = max_comments
         self._show_osd = show_osd
+        self._comment_timeout = comment_timeout
         self._comment_fetcher: CommentFetcher = comment_fetcher or _default_comment_fetcher
 
         self._path: str | None = None
@@ -160,6 +196,8 @@ class LiveSession:
         self._idle_active: bool = False
         self._playback_time: float = 0.0
         self._last_time_monotonic: float | None = None
+        self._media_loaded: bool = False
+        self._state_lock = asyncio.Lock()
 
         self._generation = 0
         self._session_id = 0
@@ -185,16 +223,20 @@ class LiveSession:
 
     async def start(self) -> None:
         """Subscribes to mpv events/properties and resolves the currently loaded item."""
-        self._ipc.on_event(self._handle_event)
-        for observer_id, prop_name in _OBSERVED_PROPERTIES:
-            await self._ipc.observe_property(observer_id, prop_name)
-        await self._fetch_initial_snapshot()
-        await self._resolve_current_media(allow_comment_fetch=bool(self._path))
+        async with self._state_lock:
+            self._ipc.on_event(self._handle_event)
+            for observer_id, prop_name in _OBSERVED_PROPERTIES:
+                await self._ipc.observe_property(observer_id, prop_name)
+            await self._fetch_initial_snapshot()
+            await self._resolve_current_media(
+                allow_comment_fetch=bool(self._path) and self._media_loaded
+            )
 
     async def close(self) -> None:
         """Cancels any in-flight background work and clears the reporter."""
         await self._cancel_comment_task()
-        await self._reporter.clear()
+        async with self._state_lock:
+            await self._reporter.clear()
 
     async def _safe_get_property(self, name: str, default: Any = None) -> Any:
         try:
@@ -228,10 +270,17 @@ class LiveSession:
         idle = await self._safe_get_property("idle-active", False)
         self._idle_active = bool(idle)
 
-        playback_time = await self._safe_get_property("playback-time", 0.0)
-        if isinstance(playback_time, (int, float)) and not isinstance(playback_time, bool):
+        playback_time = await self._safe_get_property("playback-time", None)
+        playback_time_loaded = isinstance(playback_time, (int, float)) and not isinstance(
+            playback_time, bool
+        )
+        if playback_time_loaded:
             self._playback_time = float(playback_time)
             self._last_time_monotonic = time.monotonic()
+        else:
+            self._playback_time = 0.0
+            self._last_time_monotonic = None
+        self._media_loaded = self._duration is not None or playback_time_loaded
 
     async def _cancel_comment_task(self) -> None:
         task = self._comment_task
@@ -255,18 +304,19 @@ class LiveSession:
         await self._reset_mix()
 
     async def _handle_event(self, message: dict[str, Any]) -> None:
-        event = message.get("event")
-        if event == "property-change":
-            await self._handle_property_change(message.get("name"), message.get("data"))
-        elif event == "file-loaded":
-            await self._handle_file_loaded()
-        elif event == "seek":
-            self._seek_revision += 1
-            await self._sync_playback_state(force_update=True)
-        elif event in ("end-file", "shutdown"):
-            self._generation += 1
-            await self._cancel_comment_task()
-            await self._reset_mix()
+        async with self._state_lock:
+            event = message.get("event")
+            if event == "property-change":
+                await self._handle_property_change(message.get("name"), message.get("data"))
+            elif event == "file-loaded":
+                await self._handle_file_loaded()
+            elif event == "seek":
+                self._seek_revision += 1
+                await self._sync_playback_state(force_update=True)
+            elif event in ("end-file", "shutdown"):
+                self._generation += 1
+                await self._cancel_comment_task()
+                await self._reset_mix()
 
     async def _handle_file_loaded(self) -> None:
         await self._fetch_initial_snapshot()
@@ -284,10 +334,12 @@ class LiveSession:
                 self._metadata = {}
                 await self._begin_new_media()
         elif name == "media-title":
-            self._media_title = data if isinstance(data, str) else None
-            if self._mix is not None and self._media_title:
-                self._mix.title = self._media_title
-                await self._sync_playback_state(force_update=True)
+            new_title = data if isinstance(data, str) else None
+            if new_title != self._media_title:
+                self._media_title = new_title
+                if self._mix is not None and self._media_title:
+                    self._mix.title = self._media_title
+                    await self._sync_playback_state(force_update=True)
         elif name == "duration":
             new_duration = (
                 float(data)
@@ -394,34 +446,59 @@ class LiveSession:
         thumbnail: str | None,
     ) -> None:
         try:
-            comment_info = await asyncio.to_thread(self._comment_fetcher, url, self._max_comments)
+            comment_info = await asyncio.wait_for(
+                _run_in_daemon_thread(self._comment_fetcher, url, self._max_comments),
+                timeout=self._comment_timeout,
+            )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except (asyncio.TimeoutError, Exception):
             return
 
-        if generation != self._generation or self._mix is not None or not comment_info:
+        if not comment_info:
             return
 
-        comments = comment_info.get("comments") or []
-        tracklist = find_tracklist_comment(comments, self._max_comments)
-        if not tracklist:
-            return
+        resolved_title = title or comment_info.get("title")
+        resolved_duration = duration
+        raw_duration = comment_info.get("duration")
+        if resolved_duration is None and isinstance(raw_duration, (int, float)):
+            resolved_duration = float(raw_duration)
+        resolved_thumbnail = thumbnail or comment_info.get("thumbnail")
 
-        comment_mix = build_mix_from_lines(
-            tracklist.splitlines(),
+        resolved_mix = resolve_local_tracklist(
+            comment_info.get("chapters"),
+            comment_info.get("description"),
+            title=resolved_title,
+            duration_seconds=resolved_duration,
+            url=url,
+            thumbnail=resolved_thumbnail,
             format_guess=self._format_guess,
             extract_feat=self._extract_feat,
-            title=title or comment_info.get("title"),
-            duration_seconds=duration,
-            url=url,
-            thumbnail=thumbnail,
-            source="comments",
         )
-        if len(comment_mix.tracks) < MIN_MIX_TRACKS or generation != self._generation:
-            return
+        if resolved_mix is None:
+            comments = comment_info.get("comments") or []
+            tracklist = find_tracklist_comment(comments, self._max_comments)
+            if not tracklist:
+                return
 
-        await self._activate_mix(comment_mix)
+            comment_mix = build_mix_from_lines(
+                tracklist.splitlines(),
+                format_guess=self._format_guess,
+                extract_feat=self._extract_feat,
+                title=resolved_title,
+                duration_seconds=resolved_duration,
+                url=url,
+                thumbnail=resolved_thumbnail,
+                source="comments",
+            )
+            if len(comment_mix.tracks) < MIN_MIX_TRACKS:
+                return
+            resolved_mix = comment_mix
+
+        async with self._state_lock:
+            if generation != self._generation or self._mix is not None:
+                return
+            await self._activate_mix(resolved_mix)
 
     async def _activate_mix(self, mix: Mix) -> None:
         signature = tuple(
@@ -439,9 +516,11 @@ class LiveSession:
         self._active_track_index = None
 
         mpv_chapters = _build_mpv_chapters(mix.tracks)
-        self._injected_chapter_sig = _chapter_signature(mpv_chapters)
-        with contextlib.suppress(MpvIpcError):
-            await self._ipc.set_property("chapter-list", mpv_chapters)
+        target_sig = _chapter_signature(mpv_chapters)
+        if _chapter_signature(self._chapters) != target_sig:
+            self._injected_chapter_sig = target_sig
+            with contextlib.suppress(MpvIpcError):
+                await self._ipc.set_property("chapter-list", mpv_chapters)
 
         if self._show_osd:
             source_label = mix.source or "tracklist"

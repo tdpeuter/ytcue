@@ -2,6 +2,7 @@
 
 import signal
 import sys
+import threading
 from typing import Any
 
 import yt_dlp
@@ -68,12 +69,14 @@ def fetch_video_info(
     if not query_or_url.startswith("http"):
         query_or_url = f"ytsearch1:{query_or_url}"
 
-    ydl_opts = {
+    ydl_opts: dict[str, Any] = {
         "quiet": True,
         "extract_flat": False,
         "nocheckcertificate": True,
         "logger": QuietLogger(),
     }
+    if timeout > 0:
+        ydl_opts["socket_timeout"] = timeout
 
     if get_comments:
         ydl_opts["getcomments"] = True
@@ -86,8 +89,15 @@ def fetch_video_info(
             }
         }
 
-    # Set up a timeout for comment fetching (Unix-only via SIGALRM)
-    use_timeout = get_comments and timeout > 0 and hasattr(signal, "SIGALRM")
+    # Set up a timeout for comment fetching (Unix main thread only via SIGALRM)
+    use_timeout = (
+        get_comments
+        and timeout > 0
+        and hasattr(signal, "SIGALRM")
+        and threading.current_thread() is threading.main_thread()
+    )
+    old_handler: Any = None
+    alarm_armed = False
 
     try:
         if use_timeout:
@@ -95,6 +105,7 @@ def fetch_video_info(
             sig_alrm = getattr(signal, "SIGALRM")
             old_handler = signal.signal(sig_alrm, _timeout_handler)
             getattr(signal, "alarm")(timeout)
+            alarm_armed = True
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(query_or_url, download=False)
@@ -141,6 +152,6 @@ def fetch_video_info(
         print(f"Error fetching YouTube data: {e}", file=sys.stderr)
         return None
     finally:
-        if use_timeout:
+        if alarm_armed:
             getattr(signal, "alarm")(0)
             signal.signal(getattr(signal, "SIGALRM"), old_handler)

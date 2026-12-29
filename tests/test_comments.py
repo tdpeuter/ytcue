@@ -1,5 +1,6 @@
 """Comprehensive tests for the comments and youtube modules, including negative edge cases."""
 
+import threading
 from unittest.mock import patch
 
 from ytcue.core.comments import find_tracklist_comment
@@ -159,3 +160,46 @@ def test_fetch_video_info_keyboard_interrupt():
         mock_ydl.return_value.__enter__.return_value.extract_info.side_effect = KeyboardInterrupt()
         result = fetch_video_info("http://example.com")
         assert result is None
+
+
+def test_fetch_video_info_comments_in_worker_thread(capsys):
+    """Comment fetching in a worker thread must not call signal.signal or error."""
+    captured_opts: dict[str, object] = {}
+    results: list[dict[str, object] | None] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            results.append(
+                fetch_video_info(
+                    "https://www.youtube.com/watch?v=abc123",
+                    get_comments=True,
+                    timeout=15,
+                )
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    with patch("yt_dlp.YoutubeDL") as mock_ydl:
+
+        def build_ydl(opts: dict[str, object]):
+            captured_opts.update(opts)
+            return mock_ydl.return_value
+
+        mock_ydl.side_effect = build_ydl
+        mock_ydl.return_value.__enter__.return_value.extract_info.return_value = {
+            "title": "Thread Test",
+            "webpage_url": "https://www.youtube.com/watch?v=abc123",
+            "description": "Desc",
+            "comments": [{"text": "00:00 A - B"}],
+        }
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(timeout=5.0)
+
+    assert not errors, f"Worker thread raised: {errors[0]!r}"
+    assert len(results) == 1
+    assert results[0] is not None
+    assert results[0]["comments"] == [{"text": "00:00 A - B"}]
+    assert captured_opts["socket_timeout"] == 15
+    assert capsys.readouterr().err == ""

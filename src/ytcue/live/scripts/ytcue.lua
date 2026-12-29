@@ -42,6 +42,7 @@ local function is_youtube_url(path)
     end
     local normalized = path:gsub("^ytdl://", "")
     return normalized:match("youtube%.com/watch") ~= nil
+        or normalized:match("youtube%.com/live/") ~= nil
         or normalized:match("youtu%.be/") ~= nil
 end
 

@@ -103,3 +103,66 @@ def test_mpv_ipc_disconnect_and_timeout(tmp_path: Path):
             await client2.close()
 
     asyncio.run(run())
+
+
+def test_mpv_ipc_command_from_event_handler_does_not_deadlock(tmp_path: Path):
+    async def run() -> None:
+        sock_path = str(tmp_path / "reentrant.sock")
+        set_calls: list[list[Any]] = []
+
+        async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                while raw := await reader.readline():
+                    req = json.loads(raw.decode("utf-8"))
+                    cmd = req["command"]
+                    rid = req["request_id"]
+                    if cmd[0] == "observe_property":
+                        reply = {"request_id": rid, "error": "success", "data": None}
+                        evt = {
+                            "event": "property-change",
+                            "id": cmd[1],
+                            "name": cmd[2],
+                            "data": 600.0,
+                        }
+                        writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                        writer.write((json.dumps(evt) + "\n").encode("utf-8"))
+                    elif cmd == ["get_property", "duration"]:
+                        reply = {"request_id": rid, "error": "success", "data": 600.0}
+                        writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                    elif cmd[0] == "set_property":
+                        set_calls.append(cmd)
+                        reply = {"request_id": rid, "error": "success", "data": None}
+                        writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                    else:
+                        reply = {"request_id": rid, "error": "success", "data": None}
+                        writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                    await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_unix_server(handle_client, path=sock_path)
+        observed_duration: list[Any] = []
+        done = asyncio.Event()
+        client = MpvIpcClient(sock_path)
+
+        async def on_event(evt: dict[str, Any]) -> None:
+            if evt.get("event") == "property-change" and evt.get("name") == "duration":
+                dur = await client.get_property("duration")
+                await client.set_property("chapter-list", [])
+                observed_duration.append(dur)
+                done.set()
+
+        client.on_event(on_event)
+
+        async with server:
+            await client.connect(timeout=2.0)
+            try:
+                await asyncio.wait_for(client.observe_property(1, "duration"), timeout=1.5)
+                await asyncio.wait_for(done.wait(), timeout=1.5)
+                assert observed_duration == [600.0]
+                assert set_calls == [["set_property", "chapter-list", []]]
+            finally:
+                await client.close()
+
+    asyncio.run(run())

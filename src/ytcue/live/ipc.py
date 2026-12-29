@@ -263,6 +263,8 @@ class MpvIpcClient:
         self._writer: asyncio.StreamWriter | None = None
         self._pipe: _Win32OverlappedPipe | None = None
         self._read_task: asyncio.Task[None] | None = None
+        self._dispatch_task: asyncio.Task[None] | None = None
+        self._event_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self._write_lock = asyncio.Lock()
         self._next_request_id = 1
         self._pending: dict[int, asyncio.Future[Any]] = {}
@@ -286,12 +288,16 @@ class MpvIpcClient:
                     await asyncio.to_thread(pipe.connect)
                     self._pipe = pipe
                 else:
-                    reader, writer = await asyncio.open_unix_connection(self.ipc_path)
+                    reader, writer = await asyncio.open_unix_connection(
+                        self.ipc_path, limit=1024 * 1024
+                    )
                     self._reader = reader
                     self._writer = writer
                 self._connected = True
                 self._closed_event.clear()
+                self._event_queue = asyncio.Queue()
                 self._read_task = asyncio.create_task(self._read_loop())
+                self._dispatch_task = asyncio.create_task(self._dispatch_loop())
                 return
             except OSError as exc:
                 last_error = exc
@@ -322,15 +328,31 @@ class MpvIpcClient:
                 except json.JSONDecodeError:
                     continue
                 if isinstance(message, dict):
-                    await self._handle_message(message)
-        except (OSError, asyncio.CancelledError):
+                    self._handle_message(message)
+        except (OSError, ValueError, asyncio.CancelledError):
             pass
         finally:
             self._connected = False
             self._fail_pending(MpvDisconnectedError("mpv IPC connection closed."))
+            self._event_queue.put_nowait(None)
             self._closed_event.set()
 
-    async def _handle_message(self, message: dict[str, Any]) -> None:
+    async def _dispatch_loop(self) -> None:
+        while True:
+            message = await self._event_queue.get()
+            if message is None:
+                break
+            for handler in list(self._event_handlers):
+                try:
+                    result = handler(message)
+                    if inspect.isawaitable(result):
+                        await result
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    continue
+
+    def _handle_message(self, message: dict[str, Any]) -> None:
         if "request_id" in message:
             request_id = message["request_id"]
             future = self._pending.pop(request_id, None)
@@ -343,13 +365,7 @@ class MpvIpcClient:
             return
 
         if "event" in message:
-            for handler in list(self._event_handlers):
-                try:
-                    result = handler(message)
-                    if inspect.isawaitable(result):
-                        await result
-                except Exception:
-                    continue
+            self._event_queue.put_nowait(message)
 
     def _fail_pending(self, exc: Exception) -> None:
         for future in self._pending.values():
@@ -413,11 +429,19 @@ class MpvIpcClient:
             with contextlib.suppress(OSError):
                 await self._writer.wait_closed()
             self._writer = None
+        current = asyncio.current_task()
         if self._read_task is not None:
-            self._read_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._read_task
+            if self._read_task is not current:
+                self._read_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._read_task
             self._read_task = None
+        if self._dispatch_task is not None:
+            if self._dispatch_task is not current:
+                self._dispatch_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._dispatch_task
+            self._dispatch_task = None
         self._reader = None
         self._fail_pending(MpvDisconnectedError("mpv IPC client closed."))
         self._closed_event.set()

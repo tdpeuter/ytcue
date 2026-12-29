@@ -3,9 +3,12 @@
 import asyncio
 import io
 import json
+import threading
+import time
+from pathlib import Path
 from typing import Any
 
-from ytcue.live.ipc import EventHandler
+from ytcue.live.ipc import EventHandler, MpvIpcClient
 from ytcue.live.reporters.base import NowPlayingState
 from ytcue.live.reporters.jsonl import JsonlReporter
 from ytcue.live.session import (
@@ -421,3 +424,202 @@ def test_live_session_video_switch_clears_stale_metadata_and_defers_comments():
         await session.close()
 
     asyncio.run(run())
+
+
+def _start_mock_mpv_server(
+    sock_path: str, props: dict[str, Any], writers: list[asyncio.StreamWriter]
+):
+    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writers.append(writer)
+        try:
+            while raw := await reader.readline():
+                req = json.loads(raw.decode("utf-8"))
+                cmd = req["command"]
+                rid = req["request_id"]
+                if cmd[0] == "observe_property":
+                    obs_id, prop_name = cmd[1], cmd[2]
+                    reply = {"request_id": rid, "error": "success", "data": None}
+                    writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                    if prop_name in props and props[prop_name] is not None:
+                        evt = {
+                            "event": "property-change",
+                            "id": obs_id,
+                            "name": prop_name,
+                            "data": props[prop_name],
+                        }
+                        writer.write((json.dumps(evt) + "\n").encode("utf-8"))
+                elif cmd[0] == "get_property":
+                    val = props.get(cmd[1])
+                    if val is None:
+                        reply = {"request_id": rid, "error": "property unavailable"}
+                    else:
+                        reply = {"request_id": rid, "error": "success", "data": val}
+                    writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                elif cmd[0] == "set_property":
+                    props[cmd[1]] = cmd[2]
+                    reply = {"request_id": rid, "error": "success", "data": None}
+                    writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                else:
+                    reply = {"request_id": rid, "error": "success", "data": None}
+                    writer.write((json.dumps(reply) + "\n").encode("utf-8"))
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    return asyncio.start_unix_server(handle_client, path=sock_path)
+
+
+def test_live_session_real_ipc_already_playing_chapters_emits_immediately(tmp_path: Path):
+    async def run() -> None:
+        sock_path = str(tmp_path / "chapters.sock")
+        props: dict[str, Any] = {
+            "path": "https://www.youtube.com/watch?v=chaptermix",
+            "media-title": "Chapter Mix",
+            "duration": 600.0,
+            "chapter-list": [
+                {"time": 0.0, "title": "Artist A - Track 1"},
+                {"time": 180.0, "title": "Artist B - Track 2"},
+                {"time": 360.0, "title": "Artist C - Track 3"},
+            ],
+            "metadata": {},
+            "pause": False,
+            "idle-active": False,
+            "playback-time": 15.0,
+        }
+        writers: list[asyncio.StreamWriter] = []
+        server = await _start_mock_mpv_server(sock_path, props, writers)
+        async with server:
+            ipc = MpvIpcClient(sock_path)
+            buf = io.StringIO()
+            reporter = JsonlReporter(stream=buf)
+            session = LiveSession(ipc, reporter, allow_comments=False)
+            await ipc.connect(timeout=2.0)
+            try:
+                await asyncio.wait_for(session.start(), timeout=1.5)
+
+                lines = [json.loads(line) for line in buf.getvalue().splitlines()]
+                assert len(lines) >= 1
+                assert lines[0]["event"] == "track_changed"
+                assert lines[0]["artist"] == "Artist A"
+                assert lines[0]["title"] == "Track 1"
+                assert lines[0]["position"] == 15.0
+            finally:
+                await session.close()
+                await ipc.close()
+
+    asyncio.run(run())
+
+
+def test_live_session_real_ipc_defers_comments_while_loading_and_handles_file_loaded(
+    tmp_path: Path,
+):
+    async def run() -> None:
+        sock_path = str(tmp_path / "loading.sock")
+        props: dict[str, Any] = {
+            "path": "https://www.youtube.com/watch?v=loadingmix",
+            "media-title": "Loading Mix",
+            "duration": None,
+            "chapter-list": [],
+            "metadata": {},
+            "pause": False,
+            "idle-active": False,
+            "playback-time": None,
+        }
+        writers: list[asyncio.StreamWriter] = []
+        comment_calls: list[str] = []
+
+        def fake_fetch(url: str, max_comments: int) -> dict[str, Any]:
+            comment_calls.append(url)
+            return {
+                "title": "Loading Mix",
+                "comments": [
+                    {
+                        "text": (
+                            "00:00 DJ One - Alpha\n03:00 DJ Two - Beta\n06:00 DJ Three - Gamma\n"
+                        )
+                    }
+                ],
+            }
+
+        server = await _start_mock_mpv_server(sock_path, props, writers)
+        async with server:
+            ipc = MpvIpcClient(sock_path)
+            buf = io.StringIO()
+            reporter = JsonlReporter(stream=buf)
+            session = LiveSession(ipc, reporter, comment_fetcher=fake_fetch)
+            await ipc.connect(timeout=2.0)
+            try:
+                await asyncio.wait_for(session.start(), timeout=1.5)
+                await asyncio.sleep(0.05)
+
+                assert comment_calls == []
+                assert buf.getvalue() == ""
+
+                props.update(
+                    {
+                        "duration": 600.0,
+                        "playback-time": 20.0,
+                        "chapter-list": [],
+                        "metadata": {"ytdl_description": "No timestamps"},
+                    }
+                )
+                writer = writers[0]
+                writer.write((json.dumps({"event": "file-loaded"}) + "\n").encode("utf-8"))
+                await writer.drain()
+
+                for _ in range(50):
+                    if buf.getvalue():
+                        break
+                    await asyncio.sleep(0.02)
+
+                assert comment_calls == ["https://www.youtube.com/watch?v=loadingmix"]
+                lines = [json.loads(line) for line in buf.getvalue().splitlines()]
+                assert len(lines) >= 1
+                assert lines[0]["event"] == "track_changed"
+                assert lines[0]["artist"] == "DJ One"
+                assert lines[0]["title"] == "Alpha"
+
+                # Verify IPC loop remained responsive after file-loaded
+                assert await asyncio.wait_for(ipc.get_property("duration"), timeout=1.0) == 600.0
+            finally:
+                await session.close()
+                await ipc.close()
+
+    asyncio.run(run())
+
+
+def test_live_session_close_does_not_hang_on_slow_comment_fetch():
+    started = threading.Event()
+
+    def slow_fetch(url: str, max_comments: int) -> dict[str, Any] | None:
+        started.set()
+        threading.Event().wait(5.0)
+        return None
+
+    async def run() -> None:
+        mpv = FakeMpvClient(
+            {
+                "path": "https://www.youtube.com/watch?v=slowmix",
+                "media-title": "Slow Mix",
+                "duration": 600.0,
+                "chapter-list": [],
+                "metadata": {"ytdl_description": "No timestamps."},
+                "pause": False,
+                "idle-active": False,
+                "playback-time": 0.0,
+            }
+        )
+        reporter = RecordingReporter()
+        session = LiveSession(mpv, reporter, comment_fetcher=slow_fetch)
+        await session.start()
+        for _ in range(50):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        await session.close()
+
+    t0 = time.monotonic()
+    asyncio.run(run())
+    assert time.monotonic() - t0 < 1.0
