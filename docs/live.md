@@ -16,6 +16,15 @@ Each track reports its own duration. Scrobblers therefore apply the 50% or 4-min
 
 ## Install
 
+The command works on Windows and Linux. Replace `0.1.0` with the latest version tag on
+[GitHub Releases](https://github.com/tdpeuter/ytcue/releases):
+
+```bash
+uv tool install "ytcue[live] @ https://github.com/tdpeuter/ytcue/releases/download/v0.1.0/ytcue-0.1.0-py3-none-any.whl"
+```
+
+For local development, clone the repository and install the live dependencies in editable mode:
+
 ```bash
 uv pip install -e ".[live]"
 ```

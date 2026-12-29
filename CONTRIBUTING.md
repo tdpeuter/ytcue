@@ -45,6 +45,21 @@ If you change a command, flag, or default, update the matching page in `docs/` a
    ```
 3. Open a pull request against the main repository.
 
+## Releasing
+
+Update `version` in `pyproject.toml` and merge that change into `main`. Then create and push a
+matching version tag:
+
+```bash
+git checkout main
+git pull
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+The tag starts the release workflow, which checks the version, tests the wheel on Linux and Windows,
+and publishes the wheel and source archive as a GitHub Release.
+
 ## Questions
 
 Open an issue on GitHub.
